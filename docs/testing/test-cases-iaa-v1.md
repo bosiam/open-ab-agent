@@ -1,6 +1,6 @@
 # open-ab-agent 自动化测试用例集（v1，IAA 游戏场景）
 
-本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **56 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含运行中巡检、已完成平台对账、A/A 校验及 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
+本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **57 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含运行中巡检、已完成平台对账、A/A 校验与异常解决路径及 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
 
 > 标记说明：`[P0-Review]` 表示直接验证 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 中 P0/P1 修复项的回归门禁用例。
 
@@ -61,7 +61,7 @@
 
 ---
 
-## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-18）
+## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-19）
 
 | Case ID | IAA 诊断场景与数据特征 | 运行模式 | 预期流转与关键问题码 | 预期终态与核心断言 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -82,7 +82,8 @@
 | `TC-DIAG-15` | 缺失切片数据时的双路径门禁：<br>子用例 A：用户仅问“能否推全”（数据清晰正向）；<br>子用例 B：用户明确问“ARPDAU 跌了帮我定位哪个端出问题” | `SHORT_CIRCUIT` | A: `D5_SEGMENT_DATA_GATE` 跳过并记录 `missing_optional` → `F_SHIP_RECOMMENDED`；<br>B: `D5_SEGMENT_DATA_GATE` 强制阻断 | A 报告中**必须显式列出未做切片归因**；B 强制进入 `F_MISSING_DATA_FEEDBACK` 要求补充端/版本/渠道切片 |
 | `TC-DIAG-16` | **运行中冒烟巡检（`DIAG_RUNNING_GUARD`）**：新插屏实验刚上线 `2 小时`（`< 24h`）：<br>子用例 A：曝光、SRM、硬护栏均正常；<br>子用例 B：硬护栏 Crash 率飙升 `+0.4%` 显著 | `SHORT_CIRCUIT` | `D0a(RUNNING_GUARD) → D0(放行<24h) → D1 → D4` | A 不触发 `E003` 阻断，返回 `F_HOLD_AND_OBSERVE`（早期健康、继续观察）；B 硬护栏实时熔断返回 `F_ROLLBACK_IMMEDIATELY` |
 | `TC-DIAG-17` | **已完成实验平台对账（`DIAG_ENDED_AUDIT`）**：外部平台返回 eCPM 报表标称 `p=0.002` 显著，但 Agent 用其底层分子分母协方差按 Delta Method 复算得 `p=0.18`（平台误用了普通 Z 检验） | `SHORT_CIRCUIT` | `D0a(ENDED_AUDIT) → D0`（`E005_PLATFORM_RECONCILE_MISMATCH`） | 终态 `F_INVALID_FIX_REQUIRED`；精准指出外部平台统计计算引擎/口径存在偏差并展示复算对比值 |
-| `TC-DIAG-18` | **平台 A/A 校验（`DIAG_AA_PLATFORM_VERIFY`）**：`is_aa_test=true`，10 个 IAA 指标同时校验：<br>子用例 A：无 SRM 且 P 值 KS 均匀性检验通过；<br>子用例 B：10 个指标中 4 个显著且 KS 检验 $p < 0.01$ | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → D0 → D1 → D4` | A 输出 `F_PLATFORM_HEALTHY`；B 输出 `F_PLATFORM_DEFECT_DETECTED`（反向语义，绝不输出 `F_SHIP_RECOMMENDED`） |
+| `TC-DIAG-18` | **平台 A/A 校验（`DIAG_AA_PLATFORM_VERIFY`）**：`is_aa_test=true`，10 个 IAA 指标同时校验：<br>子用例 A：无 SRM 且 P 值 KS 均匀性检验通过；<br>子用例 B：10 个指标中 4 个显著且 KS 检验 $p < 0.01$ | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → D0 → D1 → D4 → D4a` | A 输出 `F_PLATFORM_HEALTHY`；B 进入 `D4a_AA_ROOT_CAUSE` 并输出 `F_PLATFORM_DEFECT_DETECTED`（反向语义，绝不输出 `F_SHIP_RECOMMENDED`） |
+| `TC-DIAG-19` | **A/A 异常根因与解决路径（`D4a_AA_ROOT_CAUSE`）**：<br>子用例 A：无 SRM，D1 留存正常，仅比率型 eCPM 假阳性率高达 35%（误用普通 Z 检验）；<br>子用例 B：仅测 2 个指标，其中 1 项 $p=0.038$ 且无 SRM/离群/公式/切片异常 | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → … → D4 → D4a` | A 精准命中 `AA03_VARIANCE_FORMULA_MISUSE` 并给出切换 Delta Method 重算验证路径；B 命中 `AA06_NORMAL_ALPHA_CHANCE` 输出 `F_HOLD_AND_OBSERVE` 引导 100 次离线蒙特卡洛 A/A 复验（防误杀平台） |
 
 ---
 

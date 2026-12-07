@@ -67,7 +67,9 @@ flowchart TD
     D3_GATE -->|缺分天数据(非强制): 记录缺数提示| D4
     D3 --> D4
 
-    D4 -->|AA_VERIFY: 均匀性/假阳性超标| F_AA_BAD
+    D4 -->|AA_VERIFY: 异常命中| D4a["D4a_AA_ROOT_CAUSE<br/>A/A 异常根因拆解与解决路径(AA01-AA06)"]
+    D4a -->|AA01-AA05 确认缺陷| F_AA_BAD
+    D4a -->|AA06 疑似5%随机波动| F_HOLD
     D4 -->|AA_VERIFY: 全部通过| F_AA_OK
     D4 -->|负向/冲突/无效果且需排查/用户要求归因| D5_GATE
     D4 -->|清晰正向且无异常警告| D6
@@ -155,6 +157,19 @@ flowchart TD
 | `E408_TWYMAN_SANITY_ALERT` | 核心指标出现极端异常提升（`|Z| > 10` 或 `|Lift| > 5 × MDE` 且非预期） | **Twyman 定律拦截**：高度疑似埋点双报、单位错算或爬虫异常，禁止无条件推全 |
 
 - **多组（`TOPO_MULTI_ARM`）与多因素（`TOPO_FACTORIAL`）扩展**：多组按校正后 P 值分别映射各组状态并输出胜出排名；多因素若交互显著则按各 Cell 组合映射并定位最优组合。
+
+#### 3.5.1 `D4a_AA_ROOT_CAUSE`（A/A 异常根因拆解与解决路径树）
+
+在 `DIAG_AA_PLATFORM_VERIFY` 模式下，当 A/A 实验出现 SRM、显著指标比例远超 $\alpha$ 或 KS 均匀性检验失败时，**不直接止步于“平台异常”**，而是按优先级 1 → 6 确定性定位根因并输出可落地的解决路径：
+
+| 根因码 | 确定性判定条件 | 终态 | 具体解决路径（Actionable Playbook） |
+| :--- | :--- | :--- | :--- |
+| `AA01_ALLOCATION_OR_HASH_BUG` | A/A 期间出现 SRM（$p < 0.001$）或串组率 `> 0.5%` | `F_PLATFORM_DEFECT_DETECTED` | 复用 `D1a` 定位局部/全局；核查哈希函数均匀性、白名单是否仅配入单组、分流键 `user_id` 是否存在空值/默认值（如 `""`/`"null"` 全落入同桶） |
+| `AA02_CARRYOVER_BUCKET_REUSE` | 无 SRM，`bucket_reused_without_resalt == true`，且偏差集中在上个历史实验受影响指标并随时间衰减 | `F_PLATFORM_DEFECT_DETECTED` | **更换 Layer Hash Salt 重新洗牌**或等待冷却期；无法重分流时对连续型指标启用 **CUPED / DID** 消除历史基线差 |
+| `AA03_VARIANCE_FORMULA_MISUSE` | 无 SRM，用户级独立指标（如留存）正常，**仅比率型（eCPM/CTR）或聚类指标假阳性率异常偏高** | `F_PLATFORM_DEFECT_DETECTED` | 定位为平台误将曝光级/聚类指标套用普通 Z/t 检验导致方差低估；**切至 Delta Method / Cluster-Robust CR2 对同一批 A/A 数据重算**，验证假阳性率是否回归 $\approx 5\%$ |
+| `AA04_OUTLIER_OR_BOT_POLLUTION` | 无 SRM，仅重尾连续指标（如 ARPDAU）显著，Top 0.1% 占比 `> 30%` 或 `bot_filtered != true`，截尾后恢复不显著 | `F_PLATFORM_DEFECT_DETECTED` | 补齐爬虫/刷量过滤（Bot Filtering）；对重尾指标配置 **Winsorization（99.5% 截尾）** 或 **CUPED** |
+| `AA05_LOGGING_OR_ETL_ASYMMETRY` | 无 SRM、公式正常，但切片下钻显示偏差集中在单一端/版本/渠道 | `F_PLATFORM_DEFECT_DETECTED` | 核查对照组与实验组客户端代码路径是否 100% 一致（无多余空调用/上报时序差异），排查数仓 ETL Join 或过滤不对称 |
+| `AA06_NORMAL_ALPHA_CHANCE` | 仅测 1~2 个指标且刚好 1 项 `0.01 ≤ p < 0.05`，无 SRM/离群/公式/切片异常 | `F_HOLD_AND_OBSERVE` | 按定义 $\alpha=0.05$ 存在 5% 正常随机假阳性；**不误杀平台**，引导执行 **100 次离线随机 Seed 蒙特卡洛 A/A 模拟**，检查显著比例是否落在 `[2%, 9%]` 区间 |
 
 ### 3.6 `D5_SEGMENT_DATA_GATE` & `D5_SEGMENT_ATTRIBUTION`（含跨层重叠交互）
 

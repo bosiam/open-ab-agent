@@ -49,7 +49,23 @@
   - [技术架构与工程实现方案（v1.1）](./docs/design/technical-architecture-v1.md)
 - 自动化测试方案与用例（IAA 游戏场景）：
   - [自动化测试方案（v1）](./docs/testing/test-plan-v1.md)
-  - [IAA 游戏场景自动化测试用例集（56 条）](./docs/testing/test-cases-iaa-v1.md)
+  - [IAA 游戏场景自动化测试用例集（57 条）](./docs/testing/test-cases-iaa-v1.md)
+
+## 典型验收 Case 流转演示（IAA 游戏场景）
+
+> 说明：以下动图为基于 `v1.1` 验收规格制作的**确定性状态机流转可视化演示**，对应 [IAA 自动化测试用例集（57 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性验收路径（代码与自动化测试落地后将同步补充实跑录屏）。
+
+### 1. 比率指标缺数强制门禁 → 断点恢复 → Delta Method 精确计算（`TC-E2E-01` / `TC-STAT-09`）
+
+![Case 1: 比率指标缺数门禁与断点恢复](./docs/assets/demos/demo_01_data_gate_delta_method.gif)
+
+### 2. 灰度放量分段 SRM 防误报 + IAA 变现与留存权衡归因（`TC-DIAG-05` / `TC-DIAG-09` / `TC-DIAG-12`）
+
+![Case 2: 灰度放量分段 SRM 与变现留存权衡](./docs/assets/demos/demo_02_rampup_srm_tradeoff.gif)
+
+### 3. 外部实验平台报表复算对账（`E005`）与 A/A 校验（`TC-DIAG-17` / `TC-DIAG-18`）
+
+![Case 3: 外部平台报表对账与 A/A 校验](./docs/assets/demos/demo_03_platform_reconcile_aa.gif)
 
 ## 生态关联
 
