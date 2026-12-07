@@ -41,7 +41,10 @@ stateDiagram-v2
     S1b_INPUT_PRECHECK --> S3_INTENT_CLASSIFY: 仅自然语言文本
 
     S2_CONTEXT_LOAD --> F_MISSING_DATA_FEEDBACK: 解析失败 / 平台鉴权或拉取失败
+    S2_CONTEXT_LOAD --> S2b_SCHEMA_CONFIRM: 手动上传存在列名或单位歧义
     S2_CONTEXT_LOAD --> S3_INTENT_CLASSIFY: 归一化为 ExperimentContext 成功
+
+    S2b_SCHEMA_CONFIRM --> S3_INTENT_CLASSIFY: 用户确认字段映射与单位(interrupt 恢复)
 
     S3_INTENT_CLASSIFY --> F_OUT_OF_SCOPE: 非A/B领域
     S3_INTENT_CLASSIFY --> F_HANDOFF_INGEST: 仅数据接入/格式校验
@@ -69,9 +72,10 @@ stateDiagram-v2
 - 用户补充文件/外部平台 ID 或文本槽位后，状态机合并新旧上下文，直接跳回原阻塞节点继续校验，不重复走全流程。
 - **防死循环终止（`F_ABORT_INCOMPLETE_INPUT`）**：当连续追问/补数轮次超过 `max_clarify_turns = 3` 仍缺少 Hard Required 信息时，强制进入 `F_ABORT_INCOMPLETE_INPUT`，安全终止会话并输出当前已收集上下文摘要与剩余缺失项清单，**严禁静默编造数据继续执行**。
 
-### 3.2 数据加载与归一化（`S2_CONTEXT_LOAD`）
+### 3.2 数据加载、脏数据映射确认与归一化（`S2_CONTEXT_LOAD` & `S2b_SCHEMA_CONFIRM`）
 - **手动上传路径**：支持 CSV / Excel / JSON / Markdown 文档解析，自动抽取分组表、指标统计量、分天数据、切片数据与实验元信息；若解析报错（编码错误、列名无法映射、空表），强制进入 `F_MISSING_DATA_FEEDBACK`（错误码 `INGEST_PARSE_ERR`），返回标准模板与具体出错行/列。
-- **外部平台开放接入路径**：通过统一 Connector 协议拉取实验元信息、分流配置（含放量计划 `ramp_schedule` 与重叠层信息 `overlapping_layers`）、指标定义、汇总结果、分天趋势与多维切片；若鉴权失败、实验 ID 不存在或超时，强制进入 `F_MISSING_DATA_FEEDBACK`（错误码 `PLATFORM_AUTH_ERR` / `PLATFORM_NOT_FOUND` / `PLATFORM_TIMEOUT`）。
+- **脏数据映射确认门禁（`S2b_SCHEMA_CONFIRM`）**：当手动上传表格存在低置信度列名匹配或单位歧义（如百分比 `38.5` vs `0.385`、金额“分” vs “元”）时，通过 LangGraph `interrupt()` 挂起请用户确认字段映射与单位，确认后再进入 `S3`。
+- **外部系统开放接入路径（可插拔 SPI）**：通过标准化 `ExperimentMetaProvider`、`MetricCatalogProvider`、`ExperimentDataProvider` 端口拉取数据（v1 默认对接 `open-ab-platform`，同时支持独立指标系统或上游 Data Agent）；若鉴权失败、实验 ID 不存在或超时，强制进入 `F_MISSING_DATA_FEEDBACK`（错误码 `PLATFORM_AUTH_ERR` / `PLATFORM_NOT_FOUND` / `PLATFORM_TIMEOUT`）。
 - **粒度与清洗元信息标注**：加载成功后必须显式标注 `data_granularity ∈ {AGGREGATED, ROW_LEVEL}` 与 `bot_filtered ∈ {true, false, unknown}`，供下游统计与诊断门禁使用。
 
 ### 3.3 意图判定优先级与隐式推断（`S3_INTENT_CLASSIFY`）

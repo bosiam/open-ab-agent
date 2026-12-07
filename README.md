@@ -46,9 +46,10 @@
   - [03 - 统计学计算状态机详细设计](./docs/design/03-stat-calc-fsm.md)
   - [04 - 问题诊断状态机详细设计](./docs/design/04-diagnostics-fsm.md)
   - [业界论文与最佳实践 Review 报告](./docs/design/review-v1-industry-benchmark.md)
+  - [技术架构与工程实现方案（v1.1）](./docs/design/technical-architecture-v1.md)
 - 自动化测试方案与用例（IAA 游戏场景）：
   - [自动化测试方案（v1）](./docs/testing/test-plan-v1.md)
-  - [IAA 游戏场景自动化测试用例集（53 条）](./docs/testing/test-cases-iaa-v1.md)
+  - [IAA 游戏场景自动化测试用例集（56 条）](./docs/testing/test-cases-iaa-v1.md)
 
 ## 生态关联
 

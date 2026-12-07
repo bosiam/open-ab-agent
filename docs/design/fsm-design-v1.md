@@ -66,6 +66,7 @@ ExperimentContext:
   data_granularity: AGGREGATED | ROW_LEVEL
   bot_filtered: true | false | unknown
   experiment_id: string | null
+  is_aa_test: boolean                   # true 时自动路由至 DIAG_AA_PLATFORM_VERIFY 模式
   stage: DRAFT | RUNNING | ENDED | UNKNOWN
   topology: TOPO_2ARM | TOPO_MULTI_ARM | TOPO_FACTORIAL | TOPO_MULTI_METRIC | TOPO_SEQUENTIAL | TOPO_CLUSTER | TOPO_SWITCHBACK | UNKNOWN
   layer_context:

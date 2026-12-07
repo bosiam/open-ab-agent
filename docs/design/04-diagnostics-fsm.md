@@ -4,7 +4,19 @@
 
 ---
 
-## 1. 分层诊断架构与双运行模式
+## 1. 分层诊断架构、三类诊断子模式与双运行模式
+
+### 1.1 确定性诊断子模式（`D0a_MODE_RESOLVE`）
+
+进入诊断状态机后，首先依据实验生命周期 `stage` 与 `is_aa_test` 标记确定性锁定子模式，避免“运行中冒烟”“已完成验收”与“A/A 平台校验”混用规则导致误判：
+
+| 子模式 | 触发条件 | 核心规则差异 |
+| :--- | :--- | :--- |
+| **`DIAG_RUNNING_GUARD`**<br>（运行中巡检 / 冒烟测试） | `stage == RUNNING` 且 `is_aa_test == false` | 1. 放宽 `< 24h` 阻断，允许上线 1~2 小时即执行早期冒烟（查曝光为 0、口径越界、早期 SRM、串组）；<br>2. 硬护栏（Crash/ANR）劣化立即触发 `F_ROLLBACK_IMMEDIATELY`；<br>3. 不把样本/周期未满当异常，查看显著性时强制走序贯检验（GST/mSPRT），禁止无条件输出 `F_SHIP_RECOMMENDED` |
+| **`DIAG_ENDED_AUDIT`**<br>（已完成验收与平台对账） | `stage == ENDED` 且 `is_aa_test == false` | 1. 完整执行 `D0 → D6` 全链路诊断；<br>2. 若外部平台同时返回了其自算的 `p_value / lift / ci` 与底层统计量，执行 **平台报表对账（`E005`）**，核验平台计算引擎是否准确 |
+| **`DIAG_AA_PLATFORM_VERIFY`**<br>（平台 A/A 校验测试） | `is_aa_test == true`（无论 `RUNNING` 或 `ENDED`） | **反向终态语义**：A/A 实验预期所有指标无显著差异且多指标 P 值服从 `Uniform(0,1)`；命中 SRM、显著指标比例异常偏高或 KS 均匀性检验失败 → 输出 **`F_PLATFORM_DEFECT_DETECTED`**，全部通过 → 输出 **`F_PLATFORM_HEALTHY`** |
+
+### 1.2 双运行模式
 
 - **`SHORT_CIRCUIT`（默认）**：在 `D0` 或 `D1` 命中 `BLOCKED / CRITICAL`（如核心字段缺失、SRM、严重串组）时立即短路，防止误读脏数据的 P 值。
 - **`FULL_SCAN`（用户显式要求）**：继续跑完后续层，但所有下游结论强制标记 `reliability = COMPROMISED`。
@@ -15,7 +27,8 @@
 
 ```mermaid
 flowchart TD
-    D0["D0_DATA_GATE_AND_PREFLIGHT<br/>核心数据强制门禁与口径预检"]
+    D0a["D0a_MODE_RESOLVE<br/>锁定子模式<br/>(RUNNING_GUARD | ENDED_AUDIT | AA_VERIFY)"]
+    D0["D0_DATA_GATE_AND_PREFLIGHT<br/>核心数据强制门禁、口径预检与平台报表对账(E005)"]
     D1["D1_RANDOMIZATION_CHECK<br/>灰度放量识别 -> 分段/全局 SRM + A/A + 串组"]
     D1a["D1a_SRM_SUBDIAG<br/>SRM 根因细分树"]
     D2["D2_STATISTICAL_VALIDITY<br/>功效 / 早停 / 周期 / 离群值 / 多重检验 / 爬虫状态"]
@@ -33,12 +46,16 @@ flowchart TD
     F_TRADE(["F_REVIEW_TRADEOFF<br/>建议业务权衡 / 定向放量"])
     F_SHIP(["F_SHIP_RECOMMENDED<br/>建议推全上线"])
     F_CLOSE(["F_ITERATE_OR_CLOSE<br/>无显著收益，关闭并迭代"])
+    F_AA_OK(["F_PLATFORM_HEALTHY<br/>A/A 校验通过，平台健康"])
+    F_AA_BAD(["F_PLATFORM_DEFECT_DETECTED<br/>A/A 校验失败，平台存在系统性偏差"])
 
+    D0a --> D0
     D0 -->|缺少必需字段: E002| F_MISS
-    D0 -->|样本/口径/时间窗阻断: E001,E003,E004| F_INV
+    D0 -->|样本/口径/时间窗/对账阻断: E001,E003,E004,E005| F_INV
     D0 -->|PASS| D1
 
     D1 -->|SRM 命中: E101| D1a
+    D1a -->|AA_VERIFY 模式| F_AA_BAD
     D1a -->|SHORT_CIRCUIT| F_INV
     D1a -->|FULL_SCAN: 标红可信度| D2
     D1 -->|严重串组: E103| F_INV
@@ -50,6 +67,8 @@ flowchart TD
     D3_GATE -->|缺分天数据(非强制): 记录缺数提示| D4
     D3 --> D4
 
+    D4 -->|AA_VERIFY: 均匀性/假阳性超标| F_AA_BAD
+    D4 -->|AA_VERIFY: 全部通过| F_AA_OK
     D4 -->|负向/冲突/无效果且需排查/用户要求归因| D5_GATE
     D4 -->|清晰正向且无异常警告| D6
 
@@ -69,14 +88,15 @@ flowchart TD
 
 ## 3. 逐层检查规则、强制门禁与全量问题码
 
-### 3.1 `D0_DATA_GATE_AND_PREFLIGHT`（核心数据强制门禁与口径预检）
+### 3.1 `D0_DATA_GATE_AND_PREFLIGHT`（核心数据强制门禁、口径预检与平台报表对账）
 
 | 问题码 | 严重度 | 确定性判定条件 | 下一状态与处理 |
 | :--- | :--- | :--- | :--- |
 | `E002_MISSING_KEY_FIELDS` | `MISSING` | 缺少各组样本量、预期配比、核心指标统计量（均值型缺方差、比率型缺协方差等） | **强制进入 `F_MISSING_DATA_FEEDBACK`**，精确列出缺失字段与补充方式 |
 | `E001_INSUFFICIENT_SAMPLE` | `BLOCKED` | 任一分组样本量 `= 0` 或 `< 30`（非小样本精确检验场景） | 进入 `F_INVALID_FIX_REQUIRED` |
-| `E003_WINDOW_MISALIGNED` | `BLOCKED` | 对照组与实验组起止时间不一致，或运行时长 `< 24h`（非线上紧急故障模式） | 进入 `F_INVALID_FIX_REQUIRED` |
+| `E003_WINDOW_MISALIGNED` | `BLOCKED` | 对照组与实验组起止时间不一致；或在 `DIAG_ENDED_AUDIT` 模式下运行时长 `< 24h`（`DIAG_RUNNING_GUARD` 放行早期冒烟） | 进入 `F_INVALID_FIX_REQUIRED` |
 | `E004_METRIC_SANITY_FAIL` | `BLOCKED` | 转化率/展示率 `< 0` 或 `> 1`、分母为 0、方差 `< 0`、存在 `NaN/Inf` | 进入 `F_INVALID_FIX_REQUIRED`，定位为埋点或指标计算逻辑错误 |
+| `E005_PLATFORM_RECONCILE_MISMATCH` | `CRITICAL` | 外部平台同时提供了其自算的 `p_value / lift / ci` 与底层统计量，Agent 独立复算偏差超过 `reconcile_tol`（默认相对误差 `> 1e-3` 或显著性结论相反） | 进入 `F_INVALID_FIX_REQUIRED`，精准定位为**外部实验平台统计计算引擎或口径存在 Bug** |
 
 ### 3.2 `D1_RANDOMIZATION_CHECK` & `D1a_SRM_SUBDIAG`（含灰度放量分段 SRM）
 

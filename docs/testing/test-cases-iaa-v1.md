@@ -1,6 +1,6 @@
 # open-ab-agent 自动化测试用例集（v1，IAA 游戏场景）
 
-本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **53 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
+本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **56 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含运行中巡检、已完成平台对账、A/A 校验及 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
 
 > 标记说明：`[P0-Review]` 表示直接验证 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 中 P0/P1 修复项的回归门禁用例。
 
@@ -61,7 +61,7 @@
 
 ---
 
-## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-15）
+## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-18）
 
 | Case ID | IAA 诊断场景与数据特征 | 运行模式 | 预期流转与关键问题码 | 预期终态与核心断言 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -80,6 +80,9 @@
 | `TC-DIAG-13` | `[P1-Review]` 第 10 关复活激励整体（ITT）ARPDAU `+0.2%`（$p=0.68$），触发率 `7%`，触发人群 ARPDAU `+4.5%`（$p=0.008$）且触发层无 SRM | `SHORT_CIRCUIT` | `D0 → … → D4`（`E407_EFFECT_DILUTION`）`→ D6` | 诊断为**效应稀释**而非策略无效，不误判为 `F_ITERATE_OR_CLOSE` |
 | `TC-DIAG-14` | `[P1-Review]` Twyman 定律拦截：某广告位改版 ARPDAU 暴涨 `+135%`（$|Z|=28$），无护栏劣化 | `SHORT_CIRCUIT` | `D0 → … → D4`（`E408_TWYMAN_SANITY_ALERT`）`→ D6` | **拦截无条件 `F_SHIP_RECOMMENDED`**，强制提示核查收入埋点双报/单位错算（分转元）或爬虫异常 |
 | `TC-DIAG-15` | 缺失切片数据时的双路径门禁：<br>子用例 A：用户仅问“能否推全”（数据清晰正向）；<br>子用例 B：用户明确问“ARPDAU 跌了帮我定位哪个端出问题” | `SHORT_CIRCUIT` | A: `D5_SEGMENT_DATA_GATE` 跳过并记录 `missing_optional` → `F_SHIP_RECOMMENDED`；<br>B: `D5_SEGMENT_DATA_GATE` 强制阻断 | A 报告中**必须显式列出未做切片归因**；B 强制进入 `F_MISSING_DATA_FEEDBACK` 要求补充端/版本/渠道切片 |
+| `TC-DIAG-16` | **运行中冒烟巡检（`DIAG_RUNNING_GUARD`）**：新插屏实验刚上线 `2 小时`（`< 24h`）：<br>子用例 A：曝光、SRM、硬护栏均正常；<br>子用例 B：硬护栏 Crash 率飙升 `+0.4%` 显著 | `SHORT_CIRCUIT` | `D0a(RUNNING_GUARD) → D0(放行<24h) → D1 → D4` | A 不触发 `E003` 阻断，返回 `F_HOLD_AND_OBSERVE`（早期健康、继续观察）；B 硬护栏实时熔断返回 `F_ROLLBACK_IMMEDIATELY` |
+| `TC-DIAG-17` | **已完成实验平台对账（`DIAG_ENDED_AUDIT`）**：外部平台返回 eCPM 报表标称 `p=0.002` 显著，但 Agent 用其底层分子分母协方差按 Delta Method 复算得 `p=0.18`（平台误用了普通 Z 检验） | `SHORT_CIRCUIT` | `D0a(ENDED_AUDIT) → D0`（`E005_PLATFORM_RECONCILE_MISMATCH`） | 终态 `F_INVALID_FIX_REQUIRED`；精准指出外部平台统计计算引擎/口径存在偏差并展示复算对比值 |
+| `TC-DIAG-18` | **平台 A/A 校验（`DIAG_AA_PLATFORM_VERIFY`）**：`is_aa_test=true`，10 个 IAA 指标同时校验：<br>子用例 A：无 SRM 且 P 值 KS 均匀性检验通过；<br>子用例 B：10 个指标中 4 个显著且 KS 检验 $p < 0.01$ | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → D0 → D1 → D4` | A 输出 `F_PLATFORM_HEALTHY`；B 输出 `F_PLATFORM_DEFECT_DETECTED`（反向语义，绝不输出 `F_SHIP_RECOMMENDED`） |
 
 ---
 
