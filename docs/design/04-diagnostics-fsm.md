@@ -1,0 +1,161 @@
+# 模块四：问题诊断状态机详细设计（Experiment Diagnostics FSM，v1.1）
+
+本文档完整细化 `open-ab-agent` 问题诊断模块的**分层诊断流水线、灰度放量分段 SRM 与阶段分层汇总、每层强制数据门禁、硬/软护栏区分与业务显著性（MVE）、触发稀释诊断、Twyman 定律拦截、Google 跨层重叠交互诊断及终态决策矩阵**。
+
+---
+
+## 1. 分层诊断架构与双运行模式
+
+- **`SHORT_CIRCUIT`（默认）**：在 `D0` 或 `D1` 命中 `BLOCKED / CRITICAL`（如核心字段缺失、SRM、严重串组）时立即短路，防止误读脏数据的 P 值。
+- **`FULL_SCAN`（用户显式要求）**：继续跑完后续层，但所有下游结论强制标记 `reliability = COMPROMISED`。
+
+---
+
+## 2. 全路径状态转移图
+
+```mermaid
+flowchart TD
+    D0["D0_DATA_GATE_AND_PREFLIGHT<br/>核心数据强制门禁与口径预检"]
+    D1["D1_RANDOMIZATION_CHECK<br/>灰度放量识别 -> 分段/全局 SRM + A/A + 串组"]
+    D1a["D1a_SRM_SUBDIAG<br/>SRM 根因细分树"]
+    D2["D2_STATISTICAL_VALIDITY<br/>功效 / 早停 / 周期 / 离群值 / 多重检验 / 爬虫状态"]
+    D3_GATE["D3_TIME_DATA_GATE<br/>分天数据强制门禁"]
+    D3["D3_TEMPORAL_STABILITY<br/>新奇效应 / 学习效应 / 外部冲击 / 收敛性"]
+    D4["D4_METRIC_EVALUATION<br/>调用统计模块(含阶段分层汇总)<br/>硬/软护栏 x 核心指标 x MVE x 稀释 x Twyman定律"]
+    D5_GATE["D5_SEGMENT_DATA_GATE<br/>多维切片/跨层数据门禁"]
+    D5["D5_SEGMENT_ATTRIBUTION<br/>局部故障 / 辛普森悖论 / 异质性 / 跨层交互"]
+    D6["D6_DECISION_SYNTHESIS<br/>确定性终态映射 + 缺数提示汇总"]
+
+    F_MISS(["F_MISSING_DATA_FEEDBACK<br/>强制反馈缺失数据与补充指引"])
+    F_INV(["F_INVALID_FIX_REQUIRED<br/>实验无效，禁止决策，先修复"])
+    F_RB(["F_ROLLBACK_IMMEDIATELY<br/>建议立即终止 / 回滚"])
+    F_HOLD(["F_HOLD_AND_OBSERVE<br/>建议继续观察"])
+    F_TRADE(["F_REVIEW_TRADEOFF<br/>建议业务权衡 / 定向放量"])
+    F_SHIP(["F_SHIP_RECOMMENDED<br/>建议推全上线"])
+    F_CLOSE(["F_ITERATE_OR_CLOSE<br/>无显著收益，关闭并迭代"])
+
+    D0 -->|缺少必需字段: E002| F_MISS
+    D0 -->|样本/口径/时间窗阻断: E001,E003,E004| F_INV
+    D0 -->|PASS| D1
+
+    D1 -->|SRM 命中: E101| D1a
+    D1a -->|SHORT_CIRCUIT| F_INV
+    D1a -->|FULL_SCAN: 标红可信度| D2
+    D1 -->|严重串组: E103| F_INV
+    D1 -->|PASS 或 仅警告 E102| D2
+
+    D2 --> D3_GATE
+    D3_GATE -->|有分天数据| D3
+    D3_GATE -->|缺分天数据 且 用户要求趋势排查| F_MISS
+    D3_GATE -->|缺分天数据(非强制): 记录缺数提示| D4
+    D3 --> D4
+
+    D4 -->|负向/冲突/无效果且需排查/用户要求归因| D5_GATE
+    D4 -->|清晰正向且无异常警告| D6
+
+    D5_GATE -->|有切片或跨层数据| D5
+    D5_GATE -->|缺切片数据 且 用户要求归因定位| F_MISS
+    D5_GATE -->|缺切片数据(非强制): 记录缺数提示| D6
+    D5 --> D6
+
+    D6 --> F_RB
+    D6 --> F_HOLD
+    D6 --> F_TRADE
+    D6 --> F_SHIP
+    D6 --> F_CLOSE
+```
+
+---
+
+## 3. 逐层检查规则、强制门禁与全量问题码
+
+### 3.1 `D0_DATA_GATE_AND_PREFLIGHT`（核心数据强制门禁与口径预检）
+
+| 问题码 | 严重度 | 确定性判定条件 | 下一状态与处理 |
+| :--- | :--- | :--- | :--- |
+| `E002_MISSING_KEY_FIELDS` | `MISSING` | 缺少各组样本量、预期配比、核心指标统计量（均值型缺方差、比率型缺协方差等） | **强制进入 `F_MISSING_DATA_FEEDBACK`**，精确列出缺失字段与补充方式 |
+| `E001_INSUFFICIENT_SAMPLE` | `BLOCKED` | 任一分组样本量 `= 0` 或 `< 30`（非小样本精确检验场景） | 进入 `F_INVALID_FIX_REQUIRED` |
+| `E003_WINDOW_MISALIGNED` | `BLOCKED` | 对照组与实验组起止时间不一致，或运行时长 `< 24h`（非线上紧急故障模式） | 进入 `F_INVALID_FIX_REQUIRED` |
+| `E004_METRIC_SANITY_FAIL` | `BLOCKED` | 转化率/展示率 `< 0` 或 `> 1`、分母为 0、方差 `< 0`、存在 `NaN/Inf` | 进入 `F_INVALID_FIX_REQUIRED`，定位为埋点或指标计算逻辑错误 |
+
+### 3.2 `D1_RANDOMIZATION_CHECK` & `D1a_SRM_SUBDIAG`（含灰度放量分段 SRM）
+
+- **灰度放量识别（v1.1 修复）**：若 `ramp_schedule` 包含多个不同配比阶段（如 Day 1–2 为 `10/90`，Day 3–7 为 `50/50`），**禁止用全周期合并样本对比最终配比**；改为对每个放量阶段分别执行卡方检验（Stage-wise SRM），任一阶段 $p < 0.001$ 才触发 `E101_SRM_DETECTED`，同时标记 `use_stage_stratified_estimator = true` 供 `D4` 使用。
+
+| 问题码 | 严重度 | 确定性判定条件 | 根因定位与修复动作 |
+| :--- | :--- | :--- | :--- |
+| `E101_SRM_DETECTED` | `CRITICAL` | 全局（稳定配比）或任一放量阶段内卡方检验 `p < 0.001` | 触发 `D1a_SRM_SUBDIAG` 细分根因 |
+| `E101a_SRM_LOCALIZED` | `CRITICAL` | (`D1a`) SRM 仅在特定端/版本/渠道出现，其余切片 `p >= 0.01` | 定位为特定端/版本的 SDK 崩溃、埋点丢失或配置未下发 |
+| `E101b_SRM_TRIGGER_BIAS` | `CRITICAL` | (`D1a`) 分流层无 SRM，但触发/曝光层出现 SRM | 定位为策略改变了触发条件（触发偏差），需改用上游曝光分母或反事实触发 |
+| `E101c_SRM_TIME_DRIFT` | `CRITICAL` | (`D1a`) 仅在特定日期突发 SRM，其余日期正常 | 定位为特定日期发布变更、未登记的配比调整或日志任务异常 |
+| `E101d_SRM_GLOBAL_CONFIG` | `CRITICAL` | (`D1a`) 全维度、全时段均匀偏移（或缺少切片无法细分） | 定位为分流权重配置错误、白名单污染、层冲突或爬虫过滤不对称 |
+| `E102_PRE_PERIOD_BIAS` | `HIGH` | 实验前历史数据或 A/A 组核心指标显著差异（`p < 0.01`） | 存在天然人群偏差或桶复用残留；建议启用 `cuped` 纠偏或换 Salt 重新分流 |
+| `E103_CROSSOVER_CONTAMINATION` | `CRITICAL` | 同一分流单元命中多个分组的比例 `> 0.5%` | 串组污染导致结论失效；排查登录态切换、设备 ID 重置 |
+
+### 3.3 `D2_STATISTICAL_VALIDITY`（统计有效性校验）
+
+| 问题码 | 严重度 | 确定性判定条件 | 定位结论与动作 |
+| :--- | :--- | :--- | :--- |
+| `E201_UNDERPOWERED` | `MEDIUM` | 调用统计模块 `power` 算得当前统计功效 `< 0.8` | 样本量不足，自动估算还需观测天数 |
+| `E202_PEEKING_RISK` | `MEDIUM` | 运行天数 `< planned_duration_days` 且未采用序贯检验 | 存在早停假阳性风险；建议切至 GST / mSPRT |
+| `E203_CYCLE_INCOMPLETE` | `MEDIUM` | 运行时长 `< 7` 天 | 未覆盖完整自然周周期 |
+| `E204_OUTLIER_DISTORTION` | `HIGH` | Top 0.1% 样本贡献 `> 30%` 或偏度 `|γ1| > 2` | 离群值干扰；在 `D4` 切换 Winsorized / Bootstrap 复算对比（若 `bot_filtered != true` 同步提示排查爬虫） |
+| `E205_MULTIPLE_TESTING_UNCORRECTED` | `MEDIUM` | 多实验组或多核心指标未做多重校正 | 在 `D4` 强制启用 Holm-Bonferroni / Dunnett 校正后重判 |
+| `E206_BOT_FILTER_UNKNOWN` | `LOW` | `bot_filtered` 为 `false` 或 `unknown` 且伴随 SRM 或重尾 | 提示核查爬虫/作弊流量清洗状态 |
+
+### 3.4 `D3_TIME_DATA_GATE` & `D3_TEMPORAL_STABILITY`（时间趋势稳定性）
+
+- **门禁规则**：有分天数据 → 执行 `E301–E304`；无分天数据且用户显式要求趋势排查 → `F_MISSING_DATA_FEEDBACK`；否则记录 `missing_optional: time_series` 并跳转 `D4`。
+
+| 问题码 | 严重度 | 确定性判定条件 | 定位结论与动作 |
+| :--- | :--- | :--- | :--- |
+| `E301_NOVELTY_EFFECT` | `HIGH` | 前期显著正向，后期日度 Lift 单调衰减且末段趋近于 0 | 新奇效应，建议延长观测 |
+| `E302_LEARNING_EFFECT` | `MEDIUM` | 前期负向，随后日度 Lift 持续回升并趋于平稳/转正 | 学习效应/习惯迁移，建议延长观测 |
+| `E303_EXTERNAL_SHOCK` | `HIGH` | 对照组与实验组在同日出现同步突变（`> 3σ`） | 大促、买量渠道波动、发版或故障干扰，建议剔除异常日复算 |
+| `E304_NOT_CONVERGED` | `MEDIUM` | 近 3 天累计 Lift 曲线仍剧烈震荡未收敛 | 指标尚未收敛，建议继续观察 |
+
+### 3.5 `D4_METRIC_EVALUATION`（硬/软护栏 × 核心指标 × MVE × 稀释 × Twyman 定律）
+
+- 若 `use_stage_stratified_estimator = true`（灰度放量实验），调用统计模块按阶段分层加权汇总，避免时间辛普森悖论。
+- **硬/软护栏分级判定（v1.1 新增）**：
+  - **硬护栏（Hard Guardrail，如 Crash/ANR/资损）**：任一硬护栏显著劣化 → 标记 `HARD_GUARDRAIL_FAIL`，**一票否决直接触发回滚**。
+  - **软护栏（Soft Guardrail，如留存/在线时长）**：若配置了非劣效边界 $\delta_{\text{NI}}$，则做单尾非劣效检验（仅越过容忍边界才判 `SOFT_GUARDRAIL_FAIL`）；未配置时按标准显著劣化判定。
+- **核心指标 × 护栏矩阵与扩展告警**：
+
+| 结果/告警码 | 判定条件 | 判定语义 |
+| :--- | :--- | :--- |
+| `O401_CLEAR_WIN` | 核心统计显著正向且达到 `MVE`（若已配置），硬/软护栏均通过 | 明确正向收益 |
+| `O401b_STAT_SIG_BELOW_MVE` | 核心统计显著正向，但 Lift 低于业务最小可行效应 `MVE` | 统计显著但无业务落地价值，建议权衡维护成本 |
+| `O402_TRADEOFF_CONFLICT` | 核心显著正向 + 硬护栏通过 + **软护栏劣化** | 收益与软护栏冲突，进入业务权衡 |
+| `O403_NO_EFFECT` | 核心无显著差异 + 硬/软护栏通过 | 无显著效果（需联动检查 `E201` 与 `E407`） |
+| `O404_NET_NEGATIVE` | 核心无显著差异 + 软护栏劣化 | 无收益且破坏软护栏，净负向 |
+| `O405_PRIMARY_REGRESSION` | 核心显著负向 + 护栏通过 | 核心指标负向退化 |
+| `O406_SEVERE_REGRESSION` | **任一硬护栏劣化**（无论核心指标正负）或（核心负向 + 软护栏劣化） | 严重劣化 / 硬护栏一票否决，立即止损 |
+| `E407_EFFECT_DILUTION` | 整体 ITT 为 `O403_NO_EFFECT`，触发率 `< 20%`，但触发人群显著且无触发 SRM | **效应稀释**：策略对目标人群有效，不应误判为无效果 |
+| `E408_TWYMAN_SANITY_ALERT` | 核心指标出现极端异常提升（`|Z| > 10` 或 `|Lift| > 5 × MDE` 且非预期） | **Twyman 定律拦截**：高度疑似埋点双报、单位错算或爬虫异常，禁止无条件推全 |
+
+- **多组（`TOPO_MULTI_ARM`）与多因素（`TOPO_FACTORIAL`）扩展**：多组按校正后 P 值分别映射各组状态并输出胜出排名；多因素若交互显著则按各 Cell 组合映射并定位最优组合。
+
+### 3.6 `D5_SEGMENT_DATA_GATE` & `D5_SEGMENT_ATTRIBUTION`（含跨层重叠交互）
+
+- **门禁规则**：有切片或跨层数据 → 执行 `E501–E505`；缺切片数据且用户明确要求定位原因（`DIAG_METRIC_DROP`）→ 强制 `F_MISSING_DATA_FEEDBACK`；否则记录 `missing_optional: segments` 并跳转 `D6`。
+
+| 问题码 | 确定性判定条件 | 定位结论与动作 |
+| :--- | :--- | :--- |
+| `E501_LOCALIZED_REGRESSION` | 单一维度取值贡献 `> 70%` 的负向增量（如 `iOS 17`） | **局部故障/兼容性 Bug**，直接指出问题切片 |
+| `E502_SIMPSONS_PARADOX` | 各细分维度方向一致，但加权汇总后反转 | **辛普森悖论**，按分层加权（Stratified）重算 |
+| `E503_HETEROGENEOUS_EFFECT` | 不同人群切片效果方向显著相反（正负抵消） | **人群异质性效应**，建议分群定向放量 |
+| `E504_GLOBAL_UNIFORM_SHIFT` | 各主要切片方向与幅度均匀一致 | **策略本身全局生效或全局失效** |
+| `E505_CROSS_LAYER_INTERACTION` | （外部平台提供同域重叠层数据时）与同期正交层实验的交互项显著（$p < 0.01$） | **Google 跨层重叠实验交互干扰**，指出冲突实验 ID，建议改为互斥或做全因子联合评估 |
+
+### 3.7 `D6_DECISION_SYNTHESIS`（确定性终态映射表，按优先级 1 → 6 严格匹配）
+
+| 优先级 | 命中条件 | 终态 | 确定性动作与建议 |
+| :--- | :--- | :--- | :--- |
+| 1 | 存在任一 `BLOCKED` 或 `CRITICAL`（`E001/E003/E004`, `E101*`, `E103`） | `F_INVALID_FIX_REQUIRED` | 实验无效、禁止决策；输出精确根因与修复步骤 |
+| 2 | 命中 `O406`（含**硬护栏一票否决**）、`O404` 或 `O405` | `F_ROLLBACK_IMMEDIATELY` | 建议立即终止/回滚（若命中 `E501` 附定向修复方案） |
+| 3 | 命中 `E408_TWYMAN_SANITY_ALERT` 或 `E505_CROSS_LAYER_INTERACTION` | `F_HOLD_AND_OBSERVE` | **拦截推全**；优先核查埋点/单位/爬虫或跨层实验冲突后再决策 |
+| 4 | 命中 `E201`、`E203`、`E301/E302/E304` 或 `E407_EFFECT_DILUTION`（且无硬/软护栏严重劣化） | `F_HOLD_AND_OBSERVE` | 建议继续观察（或切换反事实触发人群评估），给出预估剩余天数 |
+| 5 | 命中 `O402`（软护栏冲突）、`O401b`（低于 MVE）或 `E503`（人群异质性明显） | `F_REVIEW_TRADEOFF` | 建议业务权衡软护栏/维护成本，或针对正向人群定向灰度 |
+| 6 | 命中 `O401` 且无 `CRITICAL / HIGH` 风险 | `F_SHIP_RECOMMENDED` | 建议推全上线，附带上线后监控建议 |
+| 7 | 命中 `O403` 且样本充分、无稀释、无异质性与辛普森悖论 | `F_ITERATE_OR_CLOSE` | 策略无显著收益，建议关闭实验并回流至实验设计模块迭代方案 |
