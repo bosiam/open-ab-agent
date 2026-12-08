@@ -1,6 +1,6 @@
-# 模块一：意图识别状态机详细设计（Intent Recognition FSM，v1.1）
+# 模块一：意图识别状态机详细设计（Intent Recognition FSM，v1.2）
 
-本文档完整细化 `open-ab-agent` 意图识别模块的**全量用户输入路径、多意图调度、隐式生命周期推断、强制缺失反馈、断点恢复与防死循环安全终止机制**。
+本文档完整细化 `open-ab-agent` 意图识别模块的**全量用户输入路径、多意图调度、隐式生命周期推断（含长期 Holdout / 反转桶周期复盘）、强制缺失反馈、断点恢复与防死循环安全终止机制**。
 
 ---
 
@@ -11,14 +11,17 @@
 | `INTENT_DESIGN` | `DESIGN_NEW` | “我想给首页改版设计一个 A/B 实验” | 实验设计状态机（新建路径） |
 | `INTENT_DESIGN` | `DESIGN_POWER` | “转化率 5%，想检测 5% 相对提升，需要多少样本和跑几天？” | 实验设计状态机（样本量快速路径 → 调用统计模块） |
 | `INTENT_DESIGN` | `DESIGN_REVIEW` | “帮我评审这份实验方案有没有漏洞” + 上传方案文档 / 平台草稿 ID | 实验设计状态机（方案评审路径） |
+| `INTENT_DESIGN` | `DESIGN_HOLDOUT` | “帮广告变现线设计一个季度 3% 全局 Holdout / 推全后留 5% 反转桶 / A/B 对调验证方案” | 实验设计状态机（Holdout / 反转 / Switchback 专属选型与防污染路径） |
 | `INTENT_DIAGNOSE` | `DIAG_HEALTH` | “帮我检查实验分流有没有 SRM 或埋点问题” | 问题诊断状态机（健康度优先路径） |
 | `INTENT_DIAGNOSE` | `DIAG_METRIC_DROP` | “核心转化率跌了 3%，帮我定位原因” | 问题诊断状态机（异常归因路径，强依赖切片门禁） |
 | `INTENT_DIAGNOSE` | `DIAG_DECISION` | “实验跑完 14 天了，能推全吗？” | 问题诊断状态机（全量评估与决策路径） |
+| `INTENT_DIAGNOSE` | `DIAG_HOLDOUT_AUDIT` | “Q3 广告线 3% Holdout 跑满 30 天了，帮我复盘累计净增量并决定是否刷新基线” | 问题诊断状态机（`DIAG_HOLDOUT_AUDIT` 长期 Holdout 复盘路径） |
+| `INTENT_DIAGNOSE` | `DIAG_REVERSE_MONITOR` | “插屏策略已推全 95%，5% 反转桶跑了 30 天，滞后留存正常吗、可以关闭反转桶吗？” | 问题诊断状态机（`DIAG_REVERSE_MONITOR` 反转桶长期监控路径） |
 | `INTENT_STAT_CALC` | `STAT_CUSTOM` | “用这批数据帮我算 P 值、95% CI 和 CUPED” | 统计学计算状态机 |
 | `INTENT_STAT_CALC` | `STAT_MULTI_COMPARE` | “这 4 个实验组两两对比做多重检验校正” | 统计学计算状态机（多重对比路径） |
 | `INTENT_STAT_CALC` | `STAT_FACTORIAL` | “分析这个 2×2 多因素实验的主效应和交互效应” | 统计学计算状态机（多因素路径） |
 | `INTENT_DATA_INGEST` | `INGEST_UPLOAD` / `INGEST_CONNECT` | “我上传了一份实验 CSV / 绑定外部平台实验 exp_1024” | 数据接入与校验处理器 |
-| `INTENT_KNOWLEDGE_QA` | `QA_CONCEPT` | “什么是辛普森悖论？Delta Method 什么时候用？” | 知识问答处理器 |
+| `INTENT_KNOWLEDGE_QA` | `QA_CONCEPT` | “什么是辛普森悖论？Holdout 和反转桶有什么区别？” | 知识问答处理器 |
 | `INTENT_AMBIGUOUS` | `AMBIG_MULTI` / `AMBIG_UNCLEAR` | “帮我看看这个实验”且无任何数据；或同时问多个冲突任务 | `F_CLARIFY_INTENT` |
 | `INTENT_OUT_OF_SCOPE` | `OOS_GENERAL` | 与 A/B 实验无关的请求 | `F_OUT_OF_SCOPE` |
 
@@ -88,8 +91,9 @@ stateDiagram-v2
    - **冲突组合**（例如未指明具体实验时同时要求“从零设计”和“诊断线上异常”）：进入 `F_CLARIFY_INTENT` 请用户二选一或拆分会话。
 5. **显式单意图命中**：锁定 `INTENT_DESIGN` / `INTENT_DIAGNOSE` / `INTENT_STAT_CALC` 及子意图 → `S4_DATA_GATE`。
 6. **无显式意图但携带实验上下文（确定性推断）**：
-   - `stage == DRAFT`（仅有方案/基线/流量，无实验结果数据）→ 推断 `INTENT_DESIGN (DESIGN_REVIEW)`。
-   - `stage ∈ {RUNNING, ENDED}`（含曝光与指标结果数据）→ 推断 `INTENT_DIAGNOSE (DIAG_DECISION)`。
+   - `stage == DRAFT`（仅有方案/基线/流量，无实验结果数据）→ 推断 `INTENT_DESIGN (DESIGN_REVIEW)`；
+   - `stage == CHECKPOINT_AUDIT`（长期 Holdout 或推全后反转桶的周期性复盘数据）→ 按 `topology` / `holdout_spec.holdout_type` 确定性推断 `INTENT_DIAGNOSE (DIAG_HOLDOUT_AUDIT)` 或 `INTENT_DIAGNOSE (DIAG_REVERSE_MONITOR)`；
+   - `stage ∈ {RUNNING, ENDED}`（含曝光与指标结果数据）→ 推断 `INTENT_DIAGNOSE (DIAG_DECISION)`；
    - `stage == UNKNOWN`（仅有一组原始数值表，无法判断是基线还是实验结果）→ `F_CLARIFY_INTENT`（请用户确认是做实验设计、统计计算还是实验诊断）。
 7. **兜底**：无显式意图且无数据 → `F_CLARIFY_INTENT`（返回固定 4 项功能菜单）。
 

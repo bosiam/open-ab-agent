@@ -1,13 +1,13 @@
-# open-ab-agent 核心状态机总体设计方案（v1.1）
+# open-ab-agent 核心状态机总体设计方案（v1.2）
 
-本文档是 `open-ab-agent` 确定性状态机架构的总览与导航（已合入 [业界论文与最佳实践 Review 报告](./review-v1-industry-benchmark.md) 的全部 P0 / P1 / P2 改进项），统一定义了 **四大核心状态机** 的协同关系、通用数据上下文 `ExperimentContext`、**强制缺失信息/数据反馈节点（Mandatory Data Gate）** 规范以及全局默认阈值。
+本文档是 `open-ab-agent` 确定性状态机架构的总览与导航（已合入 [业界论文与最佳实践 Review 报告](./review-v1-industry-benchmark.md) 的全部 P0 / P1 / P2 改进项，并在 **v1.2** 全面补齐 **Holdout 长期保留组、Reverse Experiment 推全后反转桶、Reversal / Counter-test A/B 对调验证、Switchback 完整四步法及滞后指标满窗 Cohort 右删失门禁**），统一定义了 **四大核心状态机** 的协同关系、通用数据上下文 `ExperimentContext`、**强制缺失信息/数据反馈节点（Mandatory Data Gate）** 规范以及全局默认阈值。
 
 各模块的完整状态转移、全量用户路径、数学公式路由与问题码枚举详见分册文档：
 
-- **模块一**：[意图识别状态机详细设计（01-intent-fsm.md）](./01-intent-fsm.md)
-- **模块二**：[实验设计状态机详细设计（02-design-fsm.md）](./02-design-fsm.md)
-- **模块三**：[统计学计算状态机详细设计（03-stat-calc-fsm.md）](./03-stat-calc-fsm.md) — 含指标类型 × 样本量 × 分布公式路由、相对 CI、多重对比、多因素交互、比率型 CUPED、GST/mSPRT 与聚类/Switchback
-- **模块四**：[问题诊断状态机详细设计（04-diagnostics-fsm.md）](./04-diagnostics-fsm.md) — 含分段放量 SRM、分层数据门禁、硬/软护栏、MVE、触发稀释、Twyman 定律与跨层交互
+- **模块一**：[意图识别状态机详细设计（01-intent-fsm.md）](./01-intent-fsm.md) — 含 Holdout/反转桶周期复盘子意图与 `CHECKPOINT_AUDIT` 隐式推断
+- **模块二**：[实验设计状态机详细设计（02-design-fsm.md）](./02-design-fsm.md) — 含 Baseline Domain 隔离、Holdout/Reverse/Reversal/Switchback 选型及 `DR10–DR15` 工程防污染门禁
+- **模块三**：[统计学计算状态机详细设计（03-stat-calc-fsm.md）](./03-stat-calc-fsm.md) — 含指标类型 × 样本量 × 分布公式路由、相对 CI、多重对比、多因素交互、比率型 CUPED、GST/mSPRT、满窗 Cohort 右删失门禁、Reversal 两阶段检验与聚类/Switchback（含 Burn-in 与 $W_{t-1}$ 残留检验）
+- **模块四**：[问题诊断状态机详细设计（04-diagnostics-fsm.md）](./04-diagnostics-fsm.md) — 含五大诊断子模式（新增 `DIAG_HOLDOUT_AUDIT` 与 `DIAG_REVERSE_MONITOR`）、分段放量 SRM、分层数据门禁、硬/软护栏、MVE、触发稀释、Twyman 定律、跨层交互及 Holdout/Switchback/Reversal 专属诊断码
 
 ---
 
@@ -27,7 +27,7 @@
 ```mermaid
 flowchart LR
     IN["统一输入层<br/>手动上传 / 外部实验平台开放接入"]
-    CTX["归一化上下文<br/>ExperimentContext<br/>(含 data_granularity / ramp_schedule)"]
+    CTX["归一化上下文<br/>ExperimentContext<br/>(含 data_granularity / ramp_schedule / holdout_spec)"]
 
     M1["模块一<br/>意图识别状态机<br/>(01-intent-fsm)"]
     M2["模块二<br/>实验设计状态机<br/>(02-design-fsm)"]
@@ -43,13 +43,13 @@ flowchart LR
     M1 -->|INTENT_STAT_CALC| M3
     M1 -->|INTENT_DIAGNOSE| M4
 
-    M2 -.->|样本量/周期/DEFF计算| M3
-    M4 -.->|分段SRM/P值/CI/功效/交互/校正| M3
+    M2 -.->|样本量/周期/DEFF/不对称Holdout功效| M3
+    M4 -.->|分段SRM/P值/CI/功效/交互/校正/残留检验| M3
     M4 -.->|无效果闭环迭代| M2
 
     M1 -->|S4 缺数| GATE
     M2 -->|E1/E4 缺数| GATE
-    M3 -->|C0/C2/C3 缺数或粒度不足| GATE
+    M3 -->|C0/C2/C3 缺数或粒度/满窗不足| GATE
     M4 -->|D0/D3/D5 缺数| GATE
 
     GATE -.->|用户补充信息或接入数据后断点恢复| M1
@@ -58,7 +58,7 @@ flowchart LR
 
 ---
 
-## 3. 统一数据上下文（`ExperimentContext`，v1.1）
+## 3. 统一数据上下文（`ExperimentContext`，v1.2）
 
 ```yaml
 ExperimentContext:
@@ -67,14 +67,41 @@ ExperimentContext:
   bot_filtered: true | false | unknown
   experiment_id: string | null
   is_aa_test: boolean                   # true 时自动路由至 DIAG_AA_PLATFORM_VERIFY 模式
-  stage: DRAFT | RUNNING | ENDED | UNKNOWN
-  topology: TOPO_2ARM | TOPO_MULTI_ARM | TOPO_FACTORIAL | TOPO_MULTI_METRIC | TOPO_SEQUENTIAL | TOPO_CLUSTER | TOPO_SWITCHBACK | UNKNOWN
+  stage: DRAFT | RUNNING | CHECKPOINT_AUDIT | ENDED | UNKNOWN
+                                        # CHECKPOINT_AUDIT 用于长期 Holdout / Reverse 周期复盘
+  topology: TOPO_2ARM | TOPO_MULTI_ARM | TOPO_FACTORIAL | TOPO_MULTI_METRIC
+          | TOPO_SEQUENTIAL | TOPO_CLUSTER | TOPO_SWITCHBACK
+          | TOPO_HOLDOUT_GLOBAL | TOPO_HOLDOUT_EXP | TOPO_REVERSE_EXP | TOPO_REVERSAL_TEST
+          | UNKNOWN
   layer_context:
     domain_id: string | null
     layer_id: string | null
     hash_salt: string | null
     bucket_reused_without_resalt: boolean | unknown
     overlapping_exp_ids: [string]
+  holdout_spec:
+    holdout_type: global_domain | feature_line | experiment_level | geo_time | reverse_bucket | reversal_countertest | null
+    holdout_ratio: number | null                      # 建议区间 0.01 ~ 0.05
+    isolation_mode: baseline_domain | layer_skip_route | orthogonal_layer | null
+    excluded_scope: [string]                          # 被 Holdout 屏蔽的业务线 / 层 / 实验 ID
+    baseline_evolution_policy: frozen | rolling_shipped_baseline | null
+    fallback_verified: boolean | unknown              # 超时/缺配置兜底是否严格指向 Baseline
+    holdout_flag_logged: boolean | unknown            # 曝光/点击/转化全链路是否透传 holdout_flag
+    leakage_risk_flag: boolean | unknown              # 是否存在模型训练/实时特征/榜单/预算池泄漏风险
+    id_mapping_continuous: boolean | unknown          # 未登录切登录态 ID 映射在长周期内是否连续
+    planned_checkpoints_days: [integer]               # 周期复盘节点，如 [14, 30, 60, 90]
+    shipped_sub_exp_expected_sum: number | null       # 同期已推全子实验预期收益之和（用于叠加衰减 E409 检查）
+  switchback_spec:
+    spatial_unit: string | null                       # 如 region_id / city_id / ad_pool_id
+    block_duration_min: integer | null                # 时间片时长（分钟）
+    burn_in_min: integer | null                       # 开头缓冲/丢弃窗口时长（分钟）
+    burn_in_applied: boolean | unknown                # 数据是否已剔除 Burn-in 过渡期
+    allocation_scheme: randomized | stratified_randomized | alternating | null
+    time_fixed_effect_key: string | null              # 如 hour_of_day / day_of_week
+  reversal_spec:
+    phase: phase_1 | phase_2_swapped | both_completed | null
+    washout_days: integer | null                      # A/B 对调切换过渡期剔除天数
+    phase1_direction: positive | neutral | negative | null
   ramp_schedule:
     - stage_id: string
       start_date: string
@@ -100,21 +127,36 @@ ExperimentContext:
     planned_duration_days: number | null
     daily_traffic: number | null
   stat_request:
-    calc_scope: [lift, p_value, ci, srm, sample_size, power, cuped, multiple_testing, interaction, quantile, sequential]
+    calc_scope: [lift, p_value, ci, srm, sample_size, power, cuped, multiple_testing, interaction, quantile, sequential, carryover_check]
     estimand: mean | rank_shift | quantile | ratio
     alternative: two_sided | greater | less | null
     confidence_level: number | null
     monitoring_mode: fixed | discrete_gst | continuous_msprt
     correction_method: holm | bonferroni | bh_fdr | dunnett | games_howell | tukey | none | null
   runtime_data:
-    groups: map<group, { sample_size, ratio_actual, trigger_sample_size }>
+    groups: map<group, {
+      arm_role: control | treatment | holdout_baseline | active_iteration | new_shipped | reverse_old_bucket | null,
+      sample_size, ratio_actual, trigger_sample_size,
+      n_enrolled, n_matured, right_censored_rate,
+      attrition_rate, retained_baseline_p
+    }>
     metrics: map<metric_name, {
       metric_type: proportion | mean | ratio | quantile | null,
+      cohort_window_days: integer | null,             # 滞后指标成熟窗口（如 D14=14, D30/LTV30=30）
+      censoring_handled: boolean | unknown,           # 是否已按 entry_date <= end_date - W 完成满窗过滤
       cells: map<group_or_factor_cell, {
         n, x, mean, variance, skewness, top_share, zero_ratio,
         numerator_mean, numerator_var, denominator_mean, denominator_var, cov_xy,
         cov_pre_mean, cov_pre_var, cov_post_pre, raw_or_quantiles
-      }>
+      }>,
+      switchback_blocks: list<{
+        block_id, spatial_unit, time_order, time_fixed_effect_val,
+        treatment_w, lag1_treatment_w, pre_baseline_x, metric_value
+      }> | null,
+      reversal_phases: {
+        phase_1: map<group, object>,
+        phase_2_swapped: map<group, object>
+      } | null
     }>
     triggered_metrics: map<metric_name, object> | null
     time_series: list<{ date, stage_id, group, sample_size, metric_values }> | null
@@ -136,7 +178,7 @@ ExperimentContext:
     blocked_node: string                # 如 C3_DATA_GATE / D0_DATA_GATE_AND_PREFLIGHT
     clarify_turn: integer               # 当前追问轮次（上限 max_clarify_turns=3）
     missing_required:
-      - field: string                   # 精确字段路径或粒度要求
+      - field: string                   # 精确字段路径或粒度/满窗 Cohort 要求
         reason: string                  # 为什么需要该字段（关联具体公式或检查项）
         how_to_provide: string          # 手动上传模板说明 或 外部实验平台需开放字段
     missing_optional:
@@ -151,7 +193,7 @@ ExperimentContext:
 
 ---
 
-## 5. 全局可配置阈值清单（v1.1）
+## 5. 全局可配置阈值清单（v1.2，共 27 项）
 
 | 参数名 | 默认值 | 所属模块 | 说明 |
 | :--- | :--- | :--- | :--- |
@@ -176,3 +218,9 @@ ExperimentContext:
 | `min_cycle_days` | `7` | 设计 / 诊断 | 完整自然周期最小天数 |
 | `localized_contribution_threshold` | `0.70` | 诊断 | 单一切片异常贡献占比定位阈值 |
 | `max_clarify_turns` | `3` | 意图 | 澄清与补数最大连续轮次 |
+| `holdout_ratio_bounds` | `[0.01, 0.05]` | 设计 / 诊断 | 全局/业务线 Holdout 与反转桶推荐流量比例区间（超出 `[0.005, 0.10]` 触发高风险告警） |
+| `max_right_censored_rate` | `0.0` | 统计 / 诊断 | 滞后指标（`cohort_window_days > 0`）最大允许未满窗右删失比例，v1.2 默认严格 0 容忍 |
+| `attrition_diff_alpha` | `0.01` | 诊断 | 长期 Holdout/反转桶组间流失率或留存用户期初基线平衡性检验阈值 |
+| `switchback_carryover_alpha` | `0.05` | 统计 / 诊断 | Switchback 滞后一期状态 $W_{t-1}$ 残留效应显著性拦截阈值 |
+| `additivity_gap_ratio` | `0.50` | 诊断 | 全局 Holdout 实测累计增量 / 同期已推全子实验预期加总 `< 0.50` 触发 `E409` 叠加衰减预警 |
+| `min_holdout_checkpoint_days` | `14` | 设计 / 诊断 | 长期 Holdout / Reverse Experiment 建议首次滞后指标复盘最小天数 |

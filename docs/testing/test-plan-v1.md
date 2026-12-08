@@ -1,8 +1,8 @@
-# open-ab-agent 自动化测试方案（v1，侧重 IAA 游戏场景）
+# open-ab-agent 自动化测试方案（v1.2，侧重 IAA 游戏场景）
 
 本文档定义 `open-ab-agent` 的自动化测试体系、覆盖率门禁、IAA（In-App Advertising，广告变现）游戏业务测试基准及 Fixture 数据规范，作为后续自动化测试开发的唯一准绳。
 
-> **契约对齐说明**：本测试方案与测试用例与升级后的 **v1.1 状态机设计文档**（已合入 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 全部 P0/P1/P2 项）保持 100% 同步对齐，涵盖灰度放量分段 SRM、均值检验估计量保护、Relative Lift Delta CI、比率型线性化 CUPED、硬/软护栏、触发稀释、Twyman 定律、跨层交互与数据粒度门禁。
+> **契约对齐说明**：本测试方案与测试用例与升级后的 **v1.2 状态机设计文档**（已合入 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 全部 P0/P1/P2 项及 **Holdout / Reverse Experiment / Reversal / Switchback / 滞后指标满窗 Cohort 右删失门禁** 全部升级项）保持 100% 同步对齐，涵盖灰度放量分段 SRM、均值检验估计量保护、Relative Lift Delta CI、比率型线性化 CUPED、硬/软护栏、触发稀释、Twyman 定律、跨层交互、数据粒度门禁及长期 Holdout/反转桶闭环。
 
 ---
 
@@ -20,7 +20,7 @@ flowchart TB
 
 | 层级 | 测试对象 | 自动化框架建议 | 核心验收标准 |
 | :--- | :--- | :--- | :--- |
-| **L1 统计内核** | Z/Welch's t/Fisher/Delta/Wilson/Bootstrap/CUPED/ANOVA/Logistic/Dunnett/Holm/BH-FDR/mSPRT/O'Brien-Fleming/CR2/HAC | `pytest` + `scipy` / `statsmodels` Golden Oracle | 数值精度相对误差 `< 1e-6`（Bootstrap 类固定随机种子 `seed=42` 精确复现） |
+| **L1 统计内核** | Z/Welch's t/Fisher/Delta/Wilson/Bootstrap/CUPED/ANOVA/Logistic/Dunnett/Holm/BH-FDR/mSPRT/O'Brien-Fleming/CR2/HAC/Stratified RI/2×2 Crossover | `pytest` + `scipy` / `statsmodels` Golden Oracle | 数值精度相对误差 `< 1e-6`（Bootstrap 与 RI 类固定随机种子 `seed=42` 精确复现） |
 | **L2 状态机引擎** | 意图识别、实验设计、统计学计算、问题诊断 4 大 FSM | `pytest` 参数化表格驱动（JSON Fixture） | 状态节点覆盖率 **100%**；转移边覆盖率 **100%**；`*_DATA_GATE` 阻断覆盖率 **100%** |
 | **L3 端到端集成** | 输入归一化（CSV/JSON/Mock 外部平台）+ 多轮追问 + `resume_token` 断点恢复 | `pytest` + Mock Platform Connector | 每次阻断均产出合法 `MissingDataFeedback`；补数后精准从原阻塞节点恢复 |
 | **L4 属性与不变性** | 确定性、对称性、抗异常输入 | `pytest` + `hypothesis` | 同一输入重复执行 10 次输出完全一致；交换 A/B 组双尾 P 值严格相等、Lift 精确取反 |
@@ -35,7 +35,7 @@ IAA 游戏（休闲、超休闲、中度混合变现）是 A/B 测试最复杂�
 
 | 指标名称 | 英文/字段标识 | 指标类型 | 典型 IAA 业务特征与统计难点 | 测试基线参考值 |
 | :--- | :--- | :--- | :--- | :--- |
-| **次日/七日留存率** | `d1_retention` / `d7_retention` | `proportion` | 二项转化型；通常作为核心指标或软护栏，存在滞后性（D7 需等 7 天成熟） | D1: `38.0%`，D7: `12.5%` |
+| **次日/七日留存率** | `d1_retention` / `d7_retention` | `proportion` | 二项转化型；通常作为核心指标或软护栏，存在滞后性（D7/D30 须满窗 Cohort 对齐防右删失） | D1: `38.0%`，D7: `12.5%` |
 | **激励视频渗透率** | `rv_penetration` | `proportion` | 二项转化型；常受新入口**新奇效应**影响 | `45.0%` |
 | **ARPDAU（人均广告收入）** | `arpdau` | `mean` | 连续重尾 + 轻度零膨胀（重度广告用户 Top 0.1% 贡献 30%+ 收入） | 均值 `$0.085`，标准差 `$0.210` |
 | **人均激励视频观看次数** | `rv_views_per_dau` | `mean` | 连续偏态分布；易受广告疲劳或奖励额度影响 | 均值 `3.2`，标准差 `4.8` |
@@ -53,6 +53,8 @@ IAA 游戏（休闲、超休闲、中度混合变现）是 A/B 测试最复杂�
 4. **聚合广告 SDK 升级 / 竞价底价（Bidding Floor）调整** → 比率指标 eCPM、硬护栏 Crash/ANR、灰度放量（`1%→10%→50%`）分段 SRM 与 iOS/Android 单版本局部故障定位。
 5. **新激励场景（体力/皮肤试用）上线** → 新奇效应衰减与 7 天完整周期校验。
 6. **广告变现层 × 关卡难度层重叠实验** → Google 重叠实验跨层交互诊断。
+7. **广告变现业务线 Q3 全局 Holdout（3%）与推全后反转桶（5%）** → Baseline Domain 隔离、滞后指标满窗 Cohort 右删失门禁（`E006`）、不对称小桶 CUPED、角色方向锁定、`E101e/E104/E409` 及专属终态复盘。
+8. **广告竞价底价 / 双边运力 Switchback 与正向 A/B 对调验证（Reversal）** → 分层随机化与 Burn-in 窗口、时段固定效应 + HAC / 分层精确 RI、$W_{t-1}$ 残留检验（`E305`）及两阶段正反一致性检验（`E306`）。
 
 ---
 
@@ -62,7 +64,7 @@ IAA 游戏（休闲、超休闲、中度混合变现）是 A/B 测试最复杂�
 
 ```json
 {
-  "case_id": "TC-STAT-08",
+  "case_id": "TC-STAT-09",
   "suite": "stat_calc",
   "title": "IAA 比率型指标 eCPM 缺失协方差触发强制数据门禁",
   "tags": ["p0", "iaa", "ratio", "data_gate"],

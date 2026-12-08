@@ -1,4 +1,4 @@
-# open-ab-agent 技术架构与工程实现方案（v1.1）
+# open-ab-agent 技术架构与工程实现方案（v1.2）
 
 本文档定义 `open-ab-agent` 的**总体分层架构（洋葱架构 + 六边形端口适配）、技术栈选型（LangGraph 外层编排 + 纯 Python 统计/规则内核）、可插拔外部能力端口（SPI，支持独立指标系统 / Data Agent / BI 看板 / `open-ab-platform`）、脏数据映射确认门禁、确定性图表 IR、LLM 幻觉隔离防火墙及分阶段落地路线**。
 
@@ -83,18 +83,18 @@ open-ab-agent/
 ├── pyproject.toml
 ├── README.md
 ├── docs/
-│   ├── design/                               # 状态机 v1.1 设计、Review 报告与本技术方案
-│   └── testing/                              # IAA 自动化测试方案与 53 条用例集
+│   ├── design/                               # 状态机 v1.2 设计、Review 报告与本技术方案
+│   └── testing/                              # IAA 自动化测试方案与 70 条用例集
 ├── src/
 │   └── open_ab_agent/
 │       ├── schemas/                          # Pydantic v2 强类型契约（零框架依赖）
-│       │   ├── context.py                    # ExperimentContext / RampStage / LayerContext
+│       │   ├── context.py                    # ExperimentContext / RampStage / LayerContext / HoldoutSpec / SwitchbackSpec
 │       │   ├── feedback.py                   # MissingDataFeedback / SchemaConfirmRequest
 │       │   ├── stat_result.py                # StatComputationResult / FormulaMetadata
 │       │   ├── diagnostic.py                 # DiagnosticFinding / DiagnosticReport
 │       │   ├── design.py                     # ExperimentDesignPlan / RiskFinding
 │       │   ├── chart_spec.py                 # 平台中立的确定性 ChartSpec IR
-│       │   └── config.py                     # GlobalThresholds（21项可配置阈值）
+│       │   └── config.py                     # GlobalThresholds（27项可配置阈值）
 │       ├── ports/                            # 六边形架构标准化 SPI 接口（Protocol / ABC）
 │       │   ├── experiment_meta.py            # ExperimentMetaProvider
 │       │   ├── metric_catalog.py             # MetricCatalogProvider
@@ -103,9 +103,9 @@ open-ab-agent/
 │       ├── stats/                            # 纯函数无副作用统计计算内核（零框架、零LLM）
 │       │   ├── proportion.py / mean.py / ratio.py / quantile.py
 │       │   ├── relative_ci.py / cuped.py / multiplicity.py / factorial.py
-│       │   ├── sequential.py / cluster_switchback.py / srm.py / power.py
+│       │   ├── sequential.py / cluster_switchback.py / reversal.py / srm.py / power.py
 │       ├── core/                             # 纯 Python 确定性规则与门禁（零 LangGraph 依赖）
-│       │   ├── gates.py                      # Hard/Soft Missing DataGate & 粒度校验
+│       │   ├── gates.py                      # Hard/Soft Missing DataGate、粒度校验与满窗 Cohort 删失门禁
 │       │   ├── rules/                        # 意图/设计/公式路由/诊断各层纯函数规则
 │       │   └── chart_builder.py              # 从统计/诊断结果确定性生成 ChartSpec IR
 │       ├── memory/                           # 多轮会话记忆管理（工作态 / 对话窗口 / 跨会话摘要）
@@ -135,7 +135,7 @@ open-ab-agent/
     ├── integration/graphs/                   # L3 LangGraph interrupt/resume + Mock Adapter 集成测试
     ├── property/                             # L4 Hypothesis 幂等与对称性测试
     ├── evals/llm_extraction/                 # L5 SlotExtractor 0% 幻觉率离线评测集
-    └── fixtures/iaa/                         # 53 条 IAA JSON Fixture
+    └── fixtures/iaa/                         # 70 条 IAA JSON Fixture
 ```
 
 ---
@@ -223,7 +223,7 @@ LangGraph 的 Checkpointer 仅解决“单次图执行的断点快照”，而�
 
 | 阶段 | 核心交付物 | 验收门禁 |
 | :--- | :--- | :--- |
-| **Phase 1：契约、端口与统计内核** | `pyproject.toml` + `schemas/`（含 `ChartSpec`）+ `ports/` SPI + `stats/` 全部 12 个纯函数模块 | L1 Golden Oracle 单测 100% 通过（对齐 SciPy/Statsmodels，误差 `< 1e-6`） |
-| **Phase 2：纯规则内核 + LangGraph 四大图与会话记忆** | `core/gates.py` + `core/rules/` + `memory/`（三层会话记忆）+ `graphs/`（LangGraph `StateGraph` + `interrupt()` + `SqliteSaver`） | 53 条 IAA 自动化测试（L2 + L3 多轮补数与跨轮指代 + L4 幂等对称）100% 通过 |
+| **Phase 1：契约、端口与统计内核** | `pyproject.toml` + `schemas/`（含 `ChartSpec` / `HoldoutSpec` / `SwitchbackSpec`）+ `ports/` SPI + `stats/` 全部 13 个纯函数模块 | L1 Golden Oracle 单测 100% 通过（对齐 SciPy/Statsmodels，误差 `< 1e-6`） |
+| **Phase 2：纯规则内核 + LangGraph 四大图与会话记忆** | `core/gates.py` + `core/rules/` + `memory/`（三层会话记忆）+ `graphs/`（LangGraph `StateGraph` + `interrupt()` + `SqliteSaver`） | 70 条 IAA 自动化测试（L2 + L3 多轮补数与跨轮指代 + L4 幂等对称）100% 通过 |
 | **Phase 3：适配器与开放接入** | `ManualUploadAdapter`（Polars + `S2b_SCHEMA_CONFIRM`）+ `OpenABPlatformAdapter`（对接 `open-ab-platform`）+ `InlineChartAdapter` + `MCP Server` | 手动上传与 Mock `open-ab-platform` 端到端全链路集成测试通过 |
 | **Phase 4：LLM 防火墙与服务化** | `llm/`（`SlotExtractor` + `NumericFidelityChecker`）+ L5 评测集 + FastAPI（SSE + `to_thread`）+ CLI | L5 评测幻觉率 `0%`；无 LLM 纯确定性模式与 LLM 模式均可独立部署 |

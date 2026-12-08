@@ -40,20 +40,20 @@
 - **问题诊断状态机（Experiment Diagnostics FSM）**：按因果层级逐层排查并支持短路/全量双模式，覆盖 SRM 根因细分树、统计有效性、时间趋势、核心×护栏指标矩阵及多维切片归因。
 
 详细设计文档：
-- [核心状态机总体设计方案（v1.1）](./docs/design/fsm-design-v1.md)
+- [核心状态机总体设计方案（v1.2）](./docs/design/fsm-design-v1.md)
   - [01 - 意图识别状态机详细设计](./docs/design/01-intent-fsm.md)
   - [02 - 实验设计状态机详细设计](./docs/design/02-design-fsm.md)
   - [03 - 统计学计算状态机详细设计](./docs/design/03-stat-calc-fsm.md)
   - [04 - 问题诊断状态机详细设计](./docs/design/04-diagnostics-fsm.md)
   - [业界论文与最佳实践 Review 报告](./docs/design/review-v1-industry-benchmark.md)
-  - [技术架构与工程实现方案（v1.1）](./docs/design/technical-architecture-v1.md)
+  - [技术架构与工程实现方案（v1.2）](./docs/design/technical-architecture-v1.md)
 - 自动化测试方案与用例（IAA 游戏场景）：
-  - [自动化测试方案（v1）](./docs/testing/test-plan-v1.md)
-  - [IAA 游戏场景自动化测试用例集（57 条）](./docs/testing/test-cases-iaa-v1.md)
+  - [自动化测试方案（v1.2）](./docs/testing/test-plan-v1.md)
+  - [IAA 游戏场景自动化测试用例集（70 条）](./docs/testing/test-cases-iaa-v1.md)
 
 ## 典型验收 Case 流转演示（IAA 游戏场景）
 
-> 说明：以下动图为基于 `v1.1` 验收规格制作的**确定性状态机流转可视化演示**，对应 [IAA 自动化测试用例集（57 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性验收路径（代码与自动化测试落地后将同步补充实跑录屏）。
+> 说明：以下动图为基于验收规格制作的**确定性状态机流转可视化演示**，对应 [IAA 自动化测试用例集（70 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性验收路径（代码与自动化测试落地后将同步补充实跑录屏）。
 
 ### 1. 比率指标缺数强制门禁 → 断点恢复 → Delta Method 精确计算（`TC-E2E-01` / `TC-STAT-09`）
 

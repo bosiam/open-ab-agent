@@ -1,8 +1,8 @@
-# open-ab-agent 自动化测试用例集（v1，IAA 游戏场景）
+# open-ab-agent 自动化测试用例集（v1.2，IAA 游戏场景）
 
-本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **57 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含运行中巡检、已完成平台对账、A/A 校验与异常解决路径及 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
+本测试用例集与 [自动化测试方案（test-plan-v1.md）](./test-plan-v1.md) 配套，共包含 **70 条核心自动化用例**，覆盖意图识别、实验设计、统计学计算（全公式路由）、问题诊断（含运行中巡检、已完成平台对账、A/A 校验与异常解决路径、长期 Holdout 周期复盘、推全后反转桶监控、A/B 对调验证、Switchback 完整四步法、滞后指标满窗 Cohort 右删失门禁及 P0/P1 业界关键边界）及端到端多轮断点恢复与属性不变性测试。
 
-> 标记说明：`[P0-Review]` 表示直接验证 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 中 P0/P1 修复项的回归门禁用例。
+> 标记说明：`[P0-Review]` 表示直接验证 [业界 Review 报告](../design/review-v1-industry-benchmark.md) 中 P0/P1 修复项的回归门禁用例；`[v1.2-Holdout]` 表示验证 v1.2 新增的 Holdout / Reverse Experiment / Reversal / Switchback 与满窗 Cohort 右删失门禁的回归用例。
 
 ---
 
@@ -23,7 +23,7 @@
 
 ---
 
-## Suite B：IAA 实验设计状态机（TC-DES-01 ~ TC-DES-08）
+## Suite B：IAA 实验设计状态机（TC-DES-01 ~ TC-DES-11）
 
 | Case ID | IAA 场景与输入 | 缺失/关键特征 | 预期流转路径 | 预期终态、风险码与核心断言 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -35,10 +35,13 @@
 | `TC-DES-06` | `[P1-Review]` 设计“第 10 关失败复活激励按钮改版”，预估仅 `8%` DAU 会触发第 10 关失败 | 低触发率（`< 20%`） | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 输出强制建议：必须埋点**反事实触发（Counterfactual Triggering）**，并对比全量 ITT 与触发人群所需样本量差异 |
 | `TC-DES-07` | `[P0-Review]` 评审一份 IAA 方案：直接复用刚结束实验的流量桶且未更换 Salt、未设任何护栏、将曝光级 eCPM 当普通均值算样本量、计划只跑 3 天 | 含多项典型设计漏洞 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 终态 `F_REVIEW_REPORT`；精准命中 `DR02_CYCLE_TOO_SHORT`、`DR03_NO_GUARDRAIL`、`DR05_RATIO_MISCLASSIFIED`、`DR08_BUCKET_REUSE_CARRYOVER` |
 | `TC-DES-08` | 设计“公会/好友互助看激励视频领奖励”社交裂变实验 | 存在强社交网络效应 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 触发 `RISK_NETWORK_INTERFERENCE`；`E5` 命中 `DR06_INTERFERENCE_RISK`，推荐按公会/社交圈做聚类随机化（Cluster Randomization） |
+| `TC-DES-09` | `[v1.2-Holdout]` 设计“IAA 广告变现线 Q3 全局 Holdout（3%）”，评估 30 天累计 ARPDAU 与 D30 留存（$W=30$） | 不对称小桶 + 滞后指标 | `E0(DESIGN_HOLDOUT) → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 锁定 `TOPO_HOLDOUT_GLOBAL` 与独立 `baseline_domain` 跳过路由（非单层）；`E4` 按 `3:97` 不对称配比核算小桶功效并联动输出 CUPED（$R^2=0.3/0.5$）方案及 $+30$ 天满窗等待周期；要求声明基线演进策略与 `holdout_flag` |
+| `TC-DES-10` | `[v1.2-Holdout]` 评审缺陷 Holdout/对调方案：全局 Holdout 错放进单正交层、比例设 `18%`、未验超时兜底基线、未声明基线演进策略，且拟对第一阶段**负向**实验做 A/B 对调验证 | 多项 Holdout/对调违规 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 终态 `F_REVIEW_REPORT`；精准命中 `DR10_HOLDOUT_LAYER_MISCONFIG`、`DR11_HOLDOUT_FALLBACK_OR_FLAG_MISSING`、`DR12_HOLDOUT_POLICY_OR_LEAKAGE`、`DR13_HOLDOUT_RATIO_OR_ID_DRIFT`、`DR14_REVERSAL_ON_NEGATIVE_EXP` |
+| `TC-DES-11` | `[v1.2-Holdout]` 设计“广告竞价底价 / 双边运力 Switchback 实验”，方案拟按 1 小时严格 `T-C-T-C` 周期交替且未设 Burn-in 缓冲期 | Switchback 周期共振与无 Burn-in | `E0 → E1 → E2(TOPO_SWITCHBACK) → … → E5 → E6` | 命中 `DR15_SWITCHBACK_NO_BURNIN_OR_PERIODIC`；强制建议改用按小时段分层随机化序列并增设开头 Burn-in 丢弃窗口 |
 
 ---
 
-## Suite C：统计学计算状态机（TC-STAT-01 ~ TC-STAT-16）
+## Suite C：统计学计算状态机（TC-STAT-01 ~ TC-STAT-20）
 
 | Case ID | IAA 指标与测试场景 | 数据粒度与关键参数 | 预期公式路由与门禁 | 核心数值与行为断言 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -58,10 +61,14 @@
 | `TC-STAT-14` | 2×2 全因子实验（复活奖励 × 插屏间隔）：<br>子用例 A：交互项 $p=0.004$ 显著；<br>子用例 B：交互项 $p=0.42$ 不显著；<br>子用例 C：`A1B1` Cell 样本为 0 | `ROW_LEVEL` / Cell 汇总 | A: OLS(HC3) → **禁止单报主效应，转简单效应 + Best Cell**；<br>B: 报主效应；<br>C: `F_MISSING_DATA_FEEDBACK` | 断言 A 中 `main_effects_suppressed=true` 且产出简单效应表；C 强制阻断 |
 | `TC-STAT-15` | `[P1-Review]` 序贯检验：<br>子用例 A：实验跑了第 4/14 天按天查看（已知 $N_{\max}$）；<br>子用例 B：实时流式监控无 $N_{\max}$ | `AGGREGATED` | A: **GST（O'Brien-Fleming $\alpha$-spending）**；<br>B: **mSPRT（Always-Valid P/CI）** | 断言第 4 天边界远严于 `0.05`，普通 `p=0.03` 不会触发提前停止 |
 | `TC-STAT-16` | `[P0-Review]` 按服务器/地区聚类的公会广告实验（20 个聚类，ICC $\rho=0.08$） | `ROW_LEVEL` (含 `cluster_id`) | `TOPO_CLUSTER` → **Cluster-Robust CR2 / 聚类聚合** | 断言标准误显著大于错误的用户级 Welch's t，避免假阳性 |
+| `TC-STAT-17` | `[v1.2-Holdout]` 3% Holdout 评估 D30 留存与 LTV30（`cohort_window_days=30`）：<br>子用例 A：`AGGREGATED` 汇总表未剔除近 30 天右删失新客（`censoring_handled=false`）；<br>子用例 B：已过滤满窗 Cohort（`entry_date <= end_date - 30`）+ 历史协变量 CUPED | `AGGREGATED` | A: `C3_DATA_GATE` 严格阻断（`E006`）；<br>B: `TOPO_HOLDOUT_GLOBAL` → `M-1/P-1 + CUPED + Delta Rel CI` | A 断言进入 `F_MISSING_DATA_FEEDBACK` 要求补传满窗 Cohort 或含 `entry_date` 明细；B 验证不对称 3:97 下 Welch df 向小桶收缩且 CUPED 显著缩窄 CI |
+| `TC-STAT-18` | `[v1.2-Holdout]` Reverse Experiment 角色方向锁定（95% 已推全 `arm_role=new_shipped` 但分组名为 `control`，5% 旧策略 `arm_role=reverse_old_bucket` 分组名为 `treatment`） | `AGGREGATED` | `TOPO_REVERSE_EXP` → 方向锁定 `new_shipped - reverse_old_bucket` + 软护栏非劣效检验 | 断言 Lift 符号始终表示“新策略相对旧策略”的净变化（绝不因组名反写而颠倒正负），且 D30 软护栏正确输出单尾非劣效结论 |
+| `TC-STAT-19` | `[v1.2-Holdout]` Reversal / Counter-test 两阶段对调统计（Phase 1 + Phase 2 互换策略，已剔除 2 天 Washout 过渡期） | `AGGREGATED`（两阶段） | `TOPO_REVERSAL_TEST` → 两阶段独立检验 + 2×2 Crossover 残留检验 + 合并效应 $\hat{\tau}_{\text{pooled}}$ | 断言输出 $\hat{\tau}_1, \hat{\tau}_2$、方向一致性标记、残留检验 P 值与合并效应量，对齐 Golden Oracle `< 1e-6` |
+| `TC-STAT-20` | `[v1.2-Holdout]` `TOPO_SWITCHBACK` 完整四步法：<br>子用例 A：$T=196$（14天×14小时，已去 Burn-in + 小时固定效应 + 历史基线 + HAC + $W_{t-1}$ 残留检验）；<br>子用例 B：$T=20$ 小时间片分层精确随机化推断；<br>子用例 C：未确认 `burn_in_applied` 且无原始时间戳 | 时间片级汇总 | A: 回归调整 + HAC + `carryover_check`；<br>B: Stratified Exact RI；<br>C: `C3_DATA_GATE` 阻断 | A 断言 HAC SE 显著大于错误订单级 t 检验且输出 $W_{t-1}$ 系数 P 值；B 固定 `PCG64` 种子 100% 幂等；C 强制进入 `F_MISSING_DATA_FEEDBACK` |
 
 ---
 
-## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-19）
+## Suite D：IAA 问题诊断状态机（TC-DIAG-01 ~ TC-DIAG-24）
 
 | Case ID | IAA 诊断场景与数据特征 | 运行模式 | 预期流转与关键问题码 | 预期终态与核心断言 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -84,10 +91,15 @@
 | `TC-DIAG-17` | **已完成实验平台对账（`DIAG_ENDED_AUDIT`）**：外部平台返回 eCPM 报表标称 `p=0.002` 显著，但 Agent 用其底层分子分母协方差按 Delta Method 复算得 `p=0.18`（平台误用了普通 Z 检验） | `SHORT_CIRCUIT` | `D0a(ENDED_AUDIT) → D0`（`E005_PLATFORM_RECONCILE_MISMATCH`） | 终态 `F_INVALID_FIX_REQUIRED`；精准指出外部平台统计计算引擎/口径存在偏差并展示复算对比值 |
 | `TC-DIAG-18` | **平台 A/A 校验（`DIAG_AA_PLATFORM_VERIFY`）**：`is_aa_test=true`，10 个 IAA 指标同时校验：<br>子用例 A：无 SRM 且 P 值 KS 均匀性检验通过；<br>子用例 B：10 个指标中 4 个显著且 KS 检验 $p < 0.01$ | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → D0 → D1 → D4 → D4a` | A 输出 `F_PLATFORM_HEALTHY`；B 进入 `D4a_AA_ROOT_CAUSE` 并输出 `F_PLATFORM_DEFECT_DETECTED`（反向语义，绝不输出 `F_SHIP_RECOMMENDED`） |
 | `TC-DIAG-19` | **A/A 异常根因与解决路径（`D4a_AA_ROOT_CAUSE`）**：<br>子用例 A：无 SRM，D1 留存正常，仅比率型 eCPM 假阳性率高达 35%（误用普通 Z 检验）；<br>子用例 B：仅测 2 个指标，其中 1 项 $p=0.038$ 且无 SRM/离群/公式/切片异常 | `SHORT_CIRCUIT` | `D0a(AA_VERIFY) → … → D4 → D4a` | A 精准命中 `AA03_VARIANCE_FORMULA_MISUSE` 并给出切换 Delta Method 重算验证路径；B 命中 `AA06_NORMAL_ALPHA_CHANCE` 输出 `F_HOLD_AND_OBSERVE` 引导 100 次离线蒙特卡洛 A/A 复验（防误杀平台） |
+| `TC-DIAG-20` | `[v1.2-Holdout]` **长期 Holdout 周期复盘（`DIAG_HOLDOUT_AUDIT`）**：3% 广告线季度 Holdout 跑满 45 天（已满窗对齐）：<br>子用例 A：累计 ARPDAU `+4.2%`（$p=0.003$）且 D30 留存无劣化；<br>子用例 B：实测累计 `+0.6%` 远低于同期 6 个已推全子实验宣称之和 `+6.8%` | `SHORT_CIRCUIT` | `D0a(HOLDOUT_AUDIT) → D0 → … → D4 → D6` | 豁免 `E202` 早停误报；A 输出 **`F_HOLDOUT_VALIDATED_REFRESH`**（绝不输出 `F_SHIP_RECOMMENDED`）；B 命中 `E409_ADDITIVITY_GAP` 并输出 **`F_HOLDOUT_NO_CUMULATIVE_GAIN`** |
+| `TC-DIAG-21` | `[v1.2-Holdout]` **Holdout 比例漂移与长期流失诊断**：<br>子用例 A：设定 5% Holdout 实际缩水至 `4.2%`（SRM $p < 10^{-8}$）；<br>子用例 B：运行 60 天后无初始 SRM，但两组 Cookie 流失率相差 `4.5%` 且留存用户期初历史 ARPDAU 失衡（$p=0.002$） | `SHORT_CIRCUIT` | A: `D1 → D1a(E101e_HOLDOUT_RATIO_DRIFT)`；<br>B: `D1(E104_ATTRITION_CHURN_BIAS) → D4` | A 终态 `F_INVALID_FIX_REQUIRED`，根因指向超时降级兜底误入新策略/网关丢量或 `holdout_flag` 丢失；B 标红长期流失偏差并引导启用 CUPED 纠偏复核 |
+| `TC-DIAG-22` | `[v1.2-Holdout]` **推全后反转桶长期监控（`DIAG_REVERSE_MONITOR`）**：插屏新策略已推全 95%、反转旧策略桶 5%：<br>子用例 A：满 30 天滞后窗，ARPDAU `+3.8%` 且 D30 留存通过非劣效检验；<br>子用例 B：第 21 天滞后广告疲劳显现，D14/D30 留存跌破非劣效边界 `-0.5%` | `SHORT_CIRCUIT` | `D0a(REVERSE_MONITOR) → D0 → … → D4 → D6` | A 输出 **`F_REVERSE_CONFIRMED_CLOSE_BUCKET`**（建议关闭反转桶回收 5% 流量）；B 触发 **`F_ROLLBACK_IMMEDIATELY`** |
+| `TC-DIAG-23` | `[v1.2-Holdout]` **A/B 对调验证失败（`TOPO_REVERSAL_TEST`）**：Phase 1 A 胜 B（ARPDAU `+3.5%`, $p=0.01$），剔除 2 天 Washout 对调后 Phase 2 B vs A 为 `-0.4%`（$p=0.72$） | `SHORT_CIRCUIT` | `D0 → … → D4(E306_REVERSAL_INCONSISTENT) → D6` | 终态 `F_INVALID_FIX_REQUIRED`；拦截推全，定位初轮显著为分流巧合或外部脉冲干扰 |
+| `TC-DIAG-24` | `[v1.2-Holdout]` **Switchback 残留未清诊断（`TOPO_SWITCHBACK`）**：1 小时时间片设 10 分钟 Burn-in，但 `carryover_check` 发现滞后一期 $W_{t-1}$ 系数仍显著（$p=0.008$） | `SHORT_CIRCUIT` | `D0 → D1 → D2 → D3(E305_SWITCHBACK_CARRYOVER_DETECTED) → D6` | 终态 `F_INVALID_FIX_REQUIRED`；拦截直接采信主效应，明确给出延长 Burn-in 或扩大时间片的确定性建议 |
 
 ---
 
-## Suite E：端到端多轮闭环与属性不变性测试（TC-E2E-01 ~ TC-E2E-04）
+## Suite E：端到端多轮闭环与属性不变性测试（TC-E2E-01 ~ TC-E2E-05）
 
 | Case ID | 测试类型 | 测试步骤 | 核心断言 |
 | :--- | :--- | :--- | :--- |
@@ -95,3 +107,4 @@
 | `TC-E2E-02` | 确定性幂等校验 | 将 `TC-DIAG-09` 与 `TC-STAT-12` 的完整输入连续执行 10 次 | 10 次输出的 `terminal_state`、`route_trace`、问题码集合与统计数值 **bit-level 完全一致** |
 | `TC-E2E-03` | 对照/实验组对称不变性 | 对任意 `TOPO_2ARM` 用例交换 `control` 与 `treatment` 数据 | `absolute_lift` 精确取反；双尾 `p_value` 严格相等（误差 `< 1e-12`）；`ci_absolute` 区间镜像对称 |
 | `TC-E2E-04` | `SHORT_CIRCUIT` vs `FULL_SCAN` 模式切换 | 对 `TC-DIAG-03`（存在局部 SRM）分别以两种模式执行 | `SHORT_CIRCUIT` 在 `D1a` 立即终止；`FULL_SCAN` 跑完 `D2–D6` 但所有下游结论强制标记 `reliability=COMPROMISED` |
+| `TC-E2E-05` | `[v1.2-Holdout]` Holdout 右删失门禁断点恢复闭环 | 轮次 1：上传未剔除近 30 天新客的 Holdout D30 留存汇总表 → `D0` 触发 `E006_UNMATURED_COHORT_CENSORING` → `F_MISSING_DATA_FEEDBACK` 下发 `resume_token`；<br>轮次 2：携带 `resume_token` 补传已按 `entry_date <= end_date - 30` 过滤的满窗 Cohort 汇总表 | 轮次 2 直接从 `D0` 原阻塞节点恢复，不重复意图分类，按 `arm_role` 正确输出 `DIAG_HOLDOUT_AUDIT` 结论（`F_HOLDOUT_VALIDATED_REFRESH`） |
