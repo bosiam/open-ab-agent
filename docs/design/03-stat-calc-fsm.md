@@ -112,8 +112,15 @@ flowchart TD
 ### 5.1 通用相对提升置信区间（Relative Lift CI，适用于所有指标类型）
 
 严禁直接用绝对 CI 上下限除以 $\hat{\mu}_c$（忽略分母 $\hat{\mu}_c$ 自身方差）。相对提升 $\hat{\Delta}_{\text{rel}} = \frac{\hat{\mu}_t - \hat{\mu}_c}{\hat{\mu}_c}$ 的置信区间统一采用 **Delta Method**：
-$$\widehat{\text{Var}}(\hat{\Delta}_{\text{rel}}) = \frac{\widehat{\text{Var}}(\hat{\mu}_t)}{\hat{\mu}_c^2} + \frac{\hat{\mu}_t^2 \cdot \widehat{\text{Var}}(\hat{\mu}_c)}{\hat{\mu}_c^4}$$
-$$\text{CI}_{\text{rel}} = \hat{\Delta}_{\text{rel}} \pm z_{1-\alpha/2}\sqrt{\widehat{\text{Var}}(\hat{\Delta}_{\text{rel}})}$$
+
+$$
+\widehat{\text{Var}}(\hat{\Delta}_{\text{rel}}) = \frac{\widehat{\text{Var}}(\hat{\mu}_t)}{\hat{\mu}_c^2} + \frac{\hat{\mu}_t^2 \cdot \widehat{\text{Var}}(\hat{\mu}_c)}{\hat{\mu}_c^4}
+$$
+
+$$
+\text{CI}_{\text{rel}} = \hat{\Delta}_{\text{rel}} \pm z_{1-\alpha/2}\sqrt{\widehat{\text{Var}}(\hat{\Delta}_{\text{rel}})}
+$$
+
 （小样本或对照组均值 $\hat{\mu}_c$ 接近 0、变异系数 $CV_c > 0.2$ 时，自动切换 **Fieller 定理精确区间** 或 **BCa Bootstrap**。）
 
 ### 5.2 转化率 / 二项型指标（`proportion`，如 D1 留存、Crash 率）
@@ -134,8 +141,8 @@ $$\text{CI}_{\text{rel}} = \hat{\Delta}_{\text{rel}} \pm z_{1-\alpha/2}\sqrt{\wi
 
 | 路径 ID | 样本量、分布与粒度条件 | 最终 P 值公式 | 最终绝对 CI 公式 | 说明 |
 | :--- | :--- | :--- | :--- | :--- |
-| `M-1` | **大样本常规分布**：$n_c, n_t \ge 30$，偏度 $|\gamma_1| \le 2$ 且 Top 0.1% 占比 $\le 30\%$ | **Welch's t-test**（Welch-Satterthwaite 自由度 $\nu$） | $(\bar{y}_t - \bar{y}_c) \pm t_{1-\alpha/2, \nu}\sqrt{\frac{s_c^2}{n_c}+\frac{s_t^2}{n_t}}$ | 行业默认标准 |
-| `M-2` | **大样本重尾 / 离群值**：$n \ge 30$，偏度 $|\gamma_1| > 2$ 或 Top 0.1% 占比 $> 30\%$ | `ROW_LEVEL`：**Winsorized Welch's t-test**（默认 99.5% 截尾）或 **BCa Bootstrap on Mean**；<br>`AGGREGATED`：**Welch's t-test** + 强制附加 `WARN_HEAVY_TAIL_NEED_RAW` | 对应 Winsorized t-CI / BCa Bootstrap CI / Welch t-CI | 避免无明细时假装截尾，也避免单个大户扭曲结论 |
+| `M-1` | **大样本常规分布**：$n_c, n_t \ge 30$，偏度 $\lvert \gamma_1 \rvert \le 2$ 且 Top 0.1% 占比 $\le 30\%$ | **Welch's t-test**（Welch-Satterthwaite 自由度 $\nu$） | $(\bar{y}_t - \bar{y}_c) \pm t_{1-\alpha/2, \nu}\sqrt{\frac{s_c^2}{n_c}+\frac{s_t^2}{n_t}}$ | 行业默认标准 |
+| `M-2` | **大样本重尾 / 离群值**：$n \ge 30$，偏度 $\lvert \gamma_1 \rvert > 2$ 或 Top 0.1% 占比 $> 30\%$ | `ROW_LEVEL`：**Winsorized Welch's t-test**（默认 99.5% 截尾）或 **BCa Bootstrap on Mean**；<br>`AGGREGATED`：**Welch's t-test** + 强制附加 `WARN_HEAVY_TAIL_NEED_RAW` | 对应 Winsorized t-CI / BCa Bootstrap CI / Welch t-CI | 避免无明细时假装截尾，也避免单个大户扭曲结论 |
 | `M-3` | **小样本且近似正态**：$\min(n_c, n_t) < 30$ 且 Shapiro-Wilk $p \ge 0.05$（或用户确认正态假设） | **Welch's t-test**（不切 Student's t） | Welch t 分布置信区间 | 严格保持自由度修正 |
 | `M-4` | **小样本且明显非正态**：$\min(n_c, n_t) < 30$ 且 Shapiro-Wilk $p < 0.05$ | `estimand=mean`：**Permutation Test on Mean** / **BCa Bootstrap on Mean**；<br>`estimand=rank_shift`（用户显式指定）：**Mann-Whitney U（精确法）** | `mean`：BCa Bootstrap CI；<br>`rank_shift`：Hodges-Lehmann 位置差 CI | 严守估计量一致性 |
 | `M-5` | **零膨胀连续指标**（零值占比 $> 90\%$ 且 `ROW_LEVEL`） | ① 整体 **Welch's t / BCa Bootstrap**；② **Hurdle 两部拆解**：非零率走 `P-1/P-3` + 条件均值走 `M-1/M-2` | 整体 + 两部拆解 CI | 精准区分“转化人数变化”与“客单价变化” |
@@ -157,10 +164,18 @@ $$\text{CI}_{\text{rel}} = \hat{\Delta}_{\text{rel}} \pm z_{1-\alpha/2}\sqrt{\wi
 ### 5.6 方差缩减路径（`cuped`，支持均值型、转化型与比率型）
 
 - **均值型 / 转化型**：
-  $$\theta = \frac{\text{Cov}_{\text{pooled}}(Y, X)}{\text{Var}_{\text{pooled}}(X)}, \quad Y_i^{\text{cuped}} = Y_i - \theta (X_i - \bar{X}_{\text{pooled}})$$
+
+  $$
+  \theta = \frac{\text{Cov}_{\text{pooled}}(Y, X)}{\text{Var}_{\text{pooled}}(X)}, \quad Y_i^{\text{cuped}} = Y_i - \theta (X_i - \bar{X}_{\text{pooled}})
+  $$
+
 - **比率型指标线性化 CUPED（v1.1 新增）**：
   1. 用对照组（或合并）基线比率 $\hat{R}_0 = \bar{Y}_0 / \bar{X}_0$ 将实验期与实验前指标线性化：
-     $$L_i^{\text{post}} = Y_i^{\text{post}} - \hat{R}_0 X_i^{\text{post}}, \quad L_i^{\text{pre}} = Y_i^{\text{pre}} - \hat{R}_0 X_i^{\text{pre}}$$
+
+     $$
+     L_i^{\text{post}} = Y_i^{\text{post}} - \hat{R}_0 X_i^{\text{post}}, \quad L_i^{\text{pre}} = Y_i^{\text{pre}} - \hat{R}_0 X_i^{\text{pre}}
+     $$
+
   2. 对线性化变量 $(L^{\text{post}}, L^{\text{pre}})$ 应用标准 CUPED 公式，输出调整后方差、$R^2$、P 值与 CI。
 
 ---

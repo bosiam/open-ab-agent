@@ -134,7 +134,7 @@ flowchart TD
 | `E201_UNDERPOWERED` | `MEDIUM` | 调用统计模块 `power` 算得当前统计功效 `< 0.8`（不对称 Holdout 同步检查小桶功效） | 样本量不足，自动估算还需观测天数（Holdout 场景优先推荐启用 CUPED 降方差） |
 | `E202_PEEKING_RISK` | `MEDIUM` | 常规实验运行天数 `< planned_duration_days` 且未采用序贯检验（**`DIAG_HOLDOUT_AUDIT` / `DIAG_REVERSE_MONITOR` 按预设 Checkpoint 复盘时豁免此误报**） | 存在早停假阳性风险；建议切至 GST / mSPRT |
 | `E203_CYCLE_INCOMPLETE` | `MEDIUM` | 常规实验运行时长 `< 7` 天；或 Holdout/反转桶首次滞后评估 `< min_holdout_checkpoint_days (14)` 天 | 未覆盖完整自然周或滞后观测周期不足 |
-| `E204_OUTLIER_DISTORTION` | `HIGH` | Top 0.1% 样本贡献 `> 30%` 或偏度 `|γ1| > 2` | 离群值干扰；在 `D4` 切换 Winsorized / Bootstrap 复算对比（若 `bot_filtered != true` 同步提示排查爬虫） |
+| `E204_OUTLIER_DISTORTION` | `HIGH` | Top 0.1% 样本贡献 `> 30%` 或偏度 $\lvert \gamma_1 \rvert > 2$ | 离群值干扰；在 `D4` 切换 Winsorized / Bootstrap 复算对比（若 `bot_filtered != true` 同步提示排查爬虫） |
 | `E205_MULTIPLE_TESTING_UNCORRECTED` | `MEDIUM` | 多实验组或多核心指标未做多重校正 | 在 `D4` 强制启用 Holm-Bonferroni / Dunnett 校正后重判 |
 | `E206_BOT_FILTER_UNKNOWN` | `LOW` | `bot_filtered` 为 `false` 或 `unknown` 且伴随 SRM 或重尾 | 提示核查爬虫/作弊流量清洗状态 |
 
@@ -169,7 +169,7 @@ flowchart TD
 | `O405_PRIMARY_REGRESSION` | 核心显著负向 + 护栏通过 | 核心指标负向退化 |
 | `O406_SEVERE_REGRESSION` | **任一硬护栏劣化**（无论核心指标正负）或（核心负向 + 软护栏劣化） | 严重劣化 / 硬护栏一票否决，立即止损 |
 | `E407_EFFECT_DILUTION` | 整体 ITT 为 `O403_NO_EFFECT`，触发率 `< 20%`，但触发人群显著且无触发 SRM | **效应稀释**：策略对目标人群有效，不应误判为无效果 |
-| `E408_TWYMAN_SANITY_ALERT` | 核心指标出现极端异常提升（`|Z| > 10` 或 `|Lift| > 5 × MDE` 且非预期） | **Twyman 定律拦截**：高度疑似埋点双报、单位错算或爬虫异常，禁止无条件推全 |
+| `E408_TWYMAN_SANITY_ALERT` | 核心指标出现极端异常提升（$\lvert Z \rvert > 10$ 或 $\lvert \text{Lift} \rvert > 5 \times \text{MDE}$ 且非预期） | **Twyman 定律拦截**：高度疑似埋点双报、单位错算或爬虫异常，禁止无条件推全 |
 | `E306_REVERSAL_INCONSISTENT` | (v1.2 新增) `TOPO_REVERSAL_TEST` 剔除过渡期后，Phase 1 与 Phase 2 方向相反或 Phase 2 复验不显著（且非切换残留解释） | **对调验证失败**：初轮正向疑似分流巧合或外部脉冲干扰，拦截推全 |
 | `E409_ADDITIVITY_GAP` | (v1.2 新增) `DIAG_HOLDOUT_AUDIT` 中实测累计净增量 `< additivity_gap_ratio (50%) × shipped_sub_exp_expected_sum` | **叠加衰减预警**：多轮迭代存在严重的新奇效应消退、策略相互抵消或短期指标过度优化，建议复盘历史单实验评估口径 |
 
