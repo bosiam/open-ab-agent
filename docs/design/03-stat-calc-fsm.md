@@ -15,36 +15,51 @@
 
 ```mermaid
 flowchart TD
-    C0["C0_SCOPE_RESOLVE<br/>解析用户计算范围 calc_scope 与估计量 estimand"]
-    C1["C1_TOPOLOGY_DETECT<br/>识别实验拓扑结构<br/>(A/B | A/B/n | 多因素 | 多指标 | 序贯 | 聚类 | Switchback | Holdout/反转/对调)"]
-    C2["C2_METRIC_TYPE_DETECT<br/>识别每个指标的类型与滞后Cohort窗口<br/>(转化型 | 均值型 | 比率型 | 分位数型)"]
-    C3["C3_DATA_GATE<br/>强制数据完备性门禁<br/>(范围x拓扑x指标类型x粒度x满窗Cohortx角色方向)"]
-    C4["C4_SAMPLE_AND_DIST_CHECK<br/>样本量规模(取min小桶) / 期望频数 / 分布与重尾检查"]
-    C5["C5_FORMULA_ROUTER<br/>确定性公式路由<br/>锁定最终检验方法、相对CI公式与校正策略"]
-    C6["C6_EXECUTE_COMPUTE<br/>执行纯数学确定性计算"]
-    C7["C7_MULTIPLICITY_AND_INTERACTION<br/>多重检验校正 / 多因素交互 / 残留一致性拆解"]
-    C8["C8_RESULT_FORMAT<br/>输出结构化结果、使用公式、自由度与警告"]
+    C0["计算范围解析<br/>未指定时默认算提升率+P值+95%CI"]
+    C1["实验拓扑识别<br/>两分组 / 多组 / 多因素 / 序贯 / 聚类 / 时空交错 / 保留组"]
+    C2["指标类型与滞后窗口识别<br/>转化型 / 均值型 / 比率型 / 分位数型"]
+    C3["强制数据完备性门禁<br/>校验字段 / 明细粒度 / 满窗对齐 / 角色方向"]
+    C4["样本规模与分布特征预检<br/>取小桶样本量 / 期望频数 / 偏度与重尾"]
+    C5["确定性公式路由<br/>锁定检验公式 / 相对CI公式 / 校正策略"]
+    C6["纯数学确定性计算<br/>零LLM调用 / 固定派生随机种子"]
+    C7["多重校正与交互拆解<br/>多组多指标校正 / 交互简单效应 / 残留检验"]
+    C8["结构化结果组装<br/>输出公式元信息 / 自由度 / 降级警告"]
 
-    F_MISS(["F_MISSING_DATA_FEEDBACK<br/>强制反馈缺失范围/字段/明细粒度/满窗Cohort/参数"])
-    F_ERR(["F_CALC_INVALID<br/>数学前提不成立(方差<0/分母=0等)"])
-    F_OK(["F_STAT_RESULT<br/>确定性统计结果终态"])
+    F_MISS(["缺数阻断反馈<br/>缺字段 / 缺明细粒度 / 未满窗"])
+    F_ERR(["数学前提非法<br/>负方差 / 分母为0 / NaN"])
+    F_OK(["输出确定性统计结果"])
 
-    C0 -->|未指定范围| F_MISS
-    C0 -->|范围明确| C1
-    C1 -->|拓扑信息不足如缺因子表/cluster_id/arm_role| F_MISS
-    C1 -->|拓扑明确| C2
-    C2 -->|无法识别指标类型| F_MISS
-    C2 -->|类型明确| C3
-    C3 -->|任一必需数据/参数/粒度/满窗Cohort缺失| F_MISS
-    C3 -->|门禁通过| C4
-    C4 -->|硬前提失败| F_ERR
-    C4 -->|前提通过| C5
+    C0 --> C1
+    C1 -->|"缺因子表或聚类/角色标识"| F_MISS
+    C1 -->|"拓扑明确"| C2
+    C2 -->|"无法识别指标类型"| F_MISS
+    C2 -->|"类型明确"| C3
+    C3 -->|"缺必需字段/粒度/满窗样本"| F_MISS
+    C3 -->|"门禁通过"| C4
+    C4 -->|"数学前提失败"| F_ERR
+    C4 -->|"前提通过"| C5
     C5 --> C6
-    C6 -->|涉及多组/多指标/多因素/对调或Switchback残留| C7
-    C6 -->|单因素两分组单指标| C8
+    C6 -->|"涉及多组/多指标/多因素/残留检验"| C7
+    C6 -->|"单因素两分组单指标"| C8
     C7 --> C8
     C8 --> F_OK
 ```
+
+### 2.1 逐节点可 Review 规格总表（Node Contract Matrix）
+
+> 所有节点均**零 LLM 依赖**；重采样类计算使用固定派生种子（`PCG64`）保证 100% 幂等。
+
+| 中文节点名 | 类型 & 确定性 | 依赖输入字段 | 确定性决策 / 计算逻辑 | 写回产物 | 出边路由条件 | 工程标识 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **计算范围解析** | 纯规则（零 LLM） | `stat_request.(calc_scope, estimand, alternative, confidence_level)` | 解析指定计算项；未显式指定时，**透明采用默认组合（提升率 + P 值 + 95% CI，有配比时顺带算 SRM）**并在报告头明示，不再因未手写范围而死板阻断 | 标准化 `calc_scope` 与默认标记 | 无条件 → 实验拓扑识别 | `C0_SCOPE_RESOLVE` |
+| **实验拓扑识别** | 纯规则（零 LLM） | 分组数、因子列、`cluster_id`、`switchback_blocks`、`holdout_spec`、`monitoring_mode` | 自动判定两分组、多组、多指标、多因素、序贯、聚类、时空交错、长期保留组或反转桶；缺拓扑必需标识时阻断 | `topology` | 缺拓扑标识 → 缺数阻断；否则 → 指标类型识别 | `C1_TOPOLOGY_DETECT` |
+| **指标类型与滞后窗口识别** | 纯规则（零 LLM） | `MetricCatalogProvider`、`runtime_data.metrics` | 结合指标语义字典与数据字段确定转化/均值/比率/分位数类型及滞后成熟窗口 $W$ | `metric_type`, `cohort_window_days` | 无法识别 → 缺数阻断；否则 → 强制数据门禁 | `C2_METRIC_TYPE_DETECT` |
+| **强制数据完备性门禁** | 门禁（零 LLM） | `calc_scope`, `topology`, `metric_type`, `data_granularity`, 满窗状态、`arm_role` | 按第 4 节矩阵逐项校验必需统计量、是否需明细粒度、滞后指标是否满窗去右删失、Burn-in 确认与角色方向 | `missing_required`, `missing_optional` | 任一硬缺失 → 缺数阻断；否则 → 样本与分布预检 | `C3_DATA_GATE` |
+| **样本规模与分布特征预检** | 纯规则 + 数学（零 LLM） | 各组样本量、方差、偏度、Top 0.1% 占比、零值占比 | 拦截负方差/除零/`NaN`；按小桶样本量 $\min(n_c, n_t)$ 与分布特征打标 | `dist_profile`, `validity_err` | 数学前提失败 → 数学前提非法；否则 → 公式路由 | `C4_SAMPLE_AND_DIST_CHECK` |
+| **确定性公式路由** | 纯规则查表（零 LLM） | `topology`, `metric_type`, `dist_profile`, `data_granularity`, `estimand`, `GlobalThresholds` | 按第 5–9 节互斥路由表锁定唯一检验公式（禁用两阶段 Levene 与静默切秩检验）、相对 CI（Delta/Fieller）与校正策略 | `formula_plan`（含 `path_id`） | 无条件 → 纯数学确定性计算 | `C5_FORMULA_ROUTER` |
+| **纯数学确定性计算** | 纯数学（零 LLM） | `formula_plan`, `runtime_data` | 调用 `stats/` 纯 Python 函数执行计算（重采样固定 `PCG64` 种子） | `raw_stat_results` | 涉及多组/多指标/多因素/残留 → 多重校正拆解；否则 → 结果组装 | `C6_EXECUTE_COMPUTE` |
+| **多重校正与交互拆解** | 纯数学（零 LLM） | `raw_stat_results`, `topology`, `decision_rule` | 执行 Dunnett/Holm/BH-FDR/Games-Howell 校正、交互显著时的简单效应拆解或时空交错残留效应检验 | `adjusted_stat_results` | 无条件 → 结构化结果组装 | `C7_MULTIPLICITY_AND_INTERACTION` |
+| **结构化结果组装** | 汇总组装（零 LLM） | `formula_plan`, `adjusted_stat_results`, `warnings` | 组装 `StatComputationResult`（含公式名、自由度、绝对/相对提升与 CI、降级提示） | `StatComputationResult` | 无条件 → 输出确定性统计结果 | `C8_RESULT_FORMAT` |
 
 ---
 
@@ -52,7 +67,7 @@ flowchart TD
 
 ### 3.1 计算范围（`calc_scope`）与估计量（`estimand`）
 
-用户可单选或多选以下任意组合；若用户未明确指定，**强制进入 `F_MISSING_DATA_FEEDBACK`** 请用户选择（或确认默认组合 `lift + p_value + ci`）：
+用户可单选或多选以下任意组合；若用户未显式指定，**确定性采用透明默认组合（提升率 + P 值 + 95% CI，含预期配比时顺带算 SRM）**并在结果头部明确提示（不再因未手写计算范围而死板阻断）：
 
 | 编码 | 名称 | 说明 |
 | :--- | :--- | :--- |
@@ -224,7 +239,7 @@ $$
 | `TOPO_SWITCHBACK`（时空单元数 $T \ge 30$） | 1. **剔除 Burn-in 窗口**后聚合至 `spatial_unit × time_slot` 单元观测值 $Y_{r,t}$（严禁把单笔订单/曝光当独立样本）；<br>2. **回归调整估计 ATE**：$Y_{r,t} = \alpha + \tau W_{r,t} + \gamma X_{r,t} + \lambda_{\text{slot}(t)} + \mu_r + \varepsilon_{r,t}$（纳入时段固定效应如 `hour_of_day`、区域固定效应及历史同期基线 $X_{r,t}$）；<br>3. **Newey-West (HAC) 自相关稳健标准误**（多区域并行时可叠加双向聚类稳健 SE） | **第 4 步强制残留检验（`carryover_check`）**：扩展回归加入滞后一期策略状态 $W_{r,t-1}$，检验 $\beta_{\text{carry}}$ 的 HAC P 值；若 $p < \text{switchback\_carryover\_alpha} (0.05)$，标记残留未清并输出延长 Burn-in / 扩大时间片预警 |
 | `TOPO_SWITCHBACK`（小时空单元数 $T < 30$） | **分层精确随机化推断（Stratified Exact Randomization Inference）**：严格复现实际抽签分层规则（如按天/按小时段保持 T/C 配额），使用固定种子 `PCG64` 重排生成零假设分布计算精确 P 值 | 同步执行 $W_{t-1}$ 残留敏感性检验 |
 
-### 9.2 A/B 对调验证两阶段统计路径（`TOPO_REVERSAL_TEST`）
+### 9.2 A/B 对调验证两阶段统计路径（`TOPO_REVERSAL_TEST`，可选扩展 P2）
 
 1. **过渡期剔除**：优先确认两阶段之间已剔除 `washout_days` 切换过渡期样本，消除策略切换瞬间的用户习惯残留。
 2. **两阶段独立效应估计**：

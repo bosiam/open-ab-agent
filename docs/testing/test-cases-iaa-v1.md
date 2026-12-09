@@ -14,30 +14,27 @@
 | `TC-INT-02` | “帮我写一份 Unity 广告 SDK 接入代码” | `text_only` | `S0 → S1b → S3` | 终态 `F_OUT_OF_SCOPE`；明确告知仅支持 A/B 实验设计、诊断与统计计算 |
 | `TC-INT-03` | “什么是 IAA 实验里的 SRM 和辛普森悖论？”（无实验上下文） | `text_only` | `S0 → S1b → S3` | 终态 `F_HANDOFF_QA`；不触发任何数据门禁 |
 | `TC-INT-04` | 仅上传一份含 14 天 ARPDAU/留存结果的 CSV，文本只写“看看这个实验” | `manual_upload` (`AGGREGATED`) | `S0 → S1b → S2 → S3 → S4` | `S2` 识别 `stage=ENDED`；`S3` 隐式推断 `INTENT_DIAGNOSE (inferred=true)`；`S4` 通过 → `F_ROUTE_DIAGNOSE` |
-| `TC-INT-05` | 接入外部平台草稿实验 `exp_iaa_draft_01`（仅有方案与基线，无结果），文本写“帮我把把关” | `external_platform` (`DRAFT`) | `S0 → S1b → S2 → S3 → S4` | 推断 `INTENT_DESIGN (DESIGN_REVIEW)` → `F_ROUTE_DESIGN` |
+| `TC-INT-05` | 接入外部平台草稿实验 `exp_iaa_draft_01`（仅有配置，无结果），文本写“帮我上线前查查” | `external_platform` (`DRAFT`) | `S0 → S1b → S2 → S3 → S4` | 推断 `INTENT_DESIGN (DESIGN_PRELAUNCH_AUDIT)` → `F_ROUTE_DESIGN` |
 | `TC-INT-06` | 上传损坏 CSV（缺列名/编码错误）或外部平台返回 401/404 | `manual_upload` / `external_platform` | `S0 → S1b → S2` | 终态 `F_MISSING_DATA_FEEDBACK`；返回精确错误码 `INGEST_PARSE_ERR` 或 `PLATFORM_AUTH_ERR` 与修复指引 |
-| `TC-INT-07` | 多意图串行：“用这份插屏实验数据先算 ARPDAU 的 P 值和 95% CI，再判断能不能推全” | `manual_upload` | `S0 → S2 → S3 → S3b → S4` | `S3b` 编排为 `INTENT_STAT_CALC → INTENT_DIAGNOSE` 串行任务，合并门禁通过后依次执行 |
-| `TC-INT-08` | 多意图冲突：“帮我新建一个激励视频实验，顺便排查线上昨天 eCPM 为什么跌了”（未提供数据） | `text_only` | `S0 → S1b → S3 → S3b` | 终态 `F_CLARIFY_INTENT`；输出明确选项请用户确认主任务或拆分 |
+| `TC-INT-07` | 复合表达归并：“用这份插屏实验数据算一下 ARPDAU 的 P 值和 95% CI，再判断能不能推全” | `manual_upload` | `S0 → S2 → S3 → S4` | 直接归并为 `INTENT_DIAGNOSE`（诊断内部自带统计复算，避免重复计算两次），门禁通过后直接输出 P 值、CI 与推全结论 |
+| `TC-INT-08` | 多意图冲突：“帮我查数估算一个新激励视频实验，顺便排查线上昨天 eCPM 为什么跌了”（未提供数据） | `text_only` | `S0 → S1b → S3` | 终态 `F_CLARIFY_INTENT`；输出明确选项请用户确认主任务或拆分 |
 | `TC-INT-09` | 用户说“帮我诊断一下我的插屏实验”，但未上传数据也未给平台 ID | `text_only` | `S0 → S1b → S3 → S4` | 终态 `F_MISSING_DATA_FEEDBACK`；`blocked_node=S4_DATA_GATE`；返回 `resume_token` 与手动上传/平台接入指引 |
 | `TC-INT-10` | `[P2-Review]` 连续 3 轮触发 `F_MISSING_DATA_FEEDBACK` 后第 4 轮仍未提供必需数据 | `text_only` | `S0 → S1(resume) → S4` | 终态 `F_ABORT_INCOMPLETE_INPUT`；安全终止并输出已收集上下文摘要，严禁编造数据继续计算 |
 
 ---
 
-## Suite B：IAA 实验设计状态机（TC-DES-01 ~ TC-DES-11）
+## Suite B：IAA 查数估算与草稿体检状态机（TC-DES-01 ~ TC-DES-08）
 
 | Case ID | IAA 场景与输入 | 缺失/关键特征 | 预期流转路径 | 预期终态、风险码与核心断言 |
 | :--- | :--- | :--- | :--- | :--- |
-| `TC-DES-01` | 新建“首页激励视频入口改版”实验：目标提升 ARPDAU，给出基线均值 `$0.085`，**未给基线标准差 $\sigma$** | 缺连续型指标标准差 | `E0 → E1` | 终态 `F_MISSING_DATA_FEEDBACK`（`blocked_node=E1_DESIGN_DATA_GATE`）；明确指出连续型 ARPDAU 必须提供基线标准差或历史明细 |
-| `TC-DES-02` | 仅算样本量（`DESIGN_POWER`）：D1 次留基线 `38%`，目标绝对 MDE `+1.5%`，$\alpha=0.05, \text{Power}=0.8$，日均新客 `20,000`，50/50 分流 | 参数齐全（转化型） | `E0 → E1 → E4` | 调用统计模块 `sample_size`（转化型公式）；产出每组约 `16,580` 人，理论约 `1.7` 天 → 触发 `R_DESIGN_MIN_CYCLE` 建议至少跑 `7` 天 |
-| `TC-DES-03` | 仅算样本量（`DESIGN_POWER`）：ARPDAU 基线 `$0.085`、$\sigma=\$0.21$，目标相对提升 `+2%`（MDE=`$0.0017`），日均 DAU `50,000` | 算得周期 `> 30` 天 | `E0 → E1 → E4` | 计算出总样本过大（超 30 天），自动输出 3 条确定性优化分支：1) 启用 CUPED（给出 $R^2=0.3/0.5$ 缩减后天数）；2) 放宽 MDE；3) 换更灵敏代理指标（如人均广告观看次数） |
-| `TC-DES-04` | 设计“插屏冷却时间 30s / 45s / 60s vs 90s” 4 组 A/B/n 实验 | $K=3$ 实验组 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 锁定 `TOPO_MULTI_ARM`；`E4` 按校正后 $\alpha'$ 估算样本量（大于单组 A/B）；锁定多重对比方法（Dunnett / Holm-Bonferroni） |
-| `TC-DES-05` | 设计“激励复活奖励倍率（1x/2x）× 插屏间隔（45s/90s）”全因子实验 | 2 因子存在潜在交互 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 锁定 `TOPO_FACTORIAL`；要求 4 个 Cell 样本均衡并在后续统计中检验交互项 |
-| `TC-DES-06` | `[P1-Review]` 设计“第 10 关失败复活激励按钮改版”，预估仅 `8%` DAU 会触发第 10 关失败 | 低触发率（`< 20%`） | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 输出强制建议：必须埋点**反事实触发（Counterfactual Triggering）**，并对比全量 ITT 与触发人群所需样本量差异 |
-| `TC-DES-07` | `[P0-Review]` 评审一份 IAA 方案：直接复用刚结束实验的流量桶且未更换 Salt、未设任何护栏、将曝光级 eCPM 当普通均值算样本量、计划只跑 3 天 | 含多项典型设计漏洞 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 终态 `F_REVIEW_REPORT`；精准命中 `DR02_CYCLE_TOO_SHORT`、`DR03_NO_GUARDRAIL`、`DR05_RATIO_MISCLASSIFIED`、`DR08_BUCKET_REUSE_CARRYOVER` |
-| `TC-DES-08` | 设计“公会/好友互助看激励视频领奖励”社交裂变实验 | 存在强社交网络效应 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 触发 `RISK_NETWORK_INTERFERENCE`；`E5` 命中 `DR06_INTERFERENCE_RISK`，推荐按公会/社交圈做聚类随机化（Cluster Randomization） |
-| `TC-DES-09` | `[v1.2-Holdout]` 设计“IAA 广告变现线 Q3 全局 Holdout（3%）”，评估 30 天累计 ARPDAU 与 D30 留存（$W=30$） | 不对称小桶 + 滞后指标 | `E0(DESIGN_HOLDOUT) → E1 → E2 → E3 → E4 → E5 → E6` | `E2` 锁定 `TOPO_HOLDOUT_GLOBAL` 与独立 `baseline_domain` 跳过路由（非单层）；`E4` 按 `3:97` 不对称配比核算小桶功效并联动输出 CUPED（$R^2=0.3/0.5$）方案及 $+30$ 天满窗等待周期；要求声明基线演进策略与 `holdout_flag` |
-| `TC-DES-10` | `[v1.2-Holdout]` 评审缺陷 Holdout/对调方案：全局 Holdout 错放进单正交层、比例设 `18%`、未验超时兜底基线、未声明基线演进策略，且拟对第一阶段**负向**实验做 A/B 对调验证 | 多项 Holdout/对调违规 | `E0 → E1 → E2 → E3 → E4 → E5 → E6` | 终态 `F_REVIEW_REPORT`；精准命中 `DR10_HOLDOUT_LAYER_MISCONFIG`、`DR11_HOLDOUT_FALLBACK_OR_FLAG_MISSING`、`DR12_HOLDOUT_POLICY_OR_LEAKAGE`、`DR13_HOLDOUT_RATIO_OR_ID_DRIFT`、`DR14_REVERSAL_ON_NEGATIVE_EXP` |
-| `TC-DES-11` | `[v1.2-Holdout]` 设计“广告竞价底价 / 双边运力 Switchback 实验”，方案拟按 1 小时严格 `T-C-T-C` 周期交替且未设 Burn-in 缓冲期 | Switchback 周期共振与无 Burn-in | `E0 → E1 → E2(TOPO_SWITCHBACK) → … → E5 → E6` | 命中 `DR15_SWITCHBACK_NO_BURNIN_OR_PERIODIC`；强制建议改用按小时段分层随机化序列并增设开头 Burn-in 丢弃窗口 |
+| `TC-DES-01` | 未接入平台且仅问“帮我算 ARPDAU 提 3% 要跑几天”，只给基线均值 `$0.085`，**未给基线标准差 $\sigma$** | 自动查数无源且缺标准差 | `E0 → E1` | 终态 `F_MISSING_DATA_FEEDBACK`（`blocked_node=E1_AUTO_FETCH_AND_GATE`）；明确指出连续型 ARPDAU 缺少标准差 |
+| `TC-DES-02` | `DESIGN_FEASIBILITY`：D1 次留基线 `38%`，目标绝对 MDE `+1.5%`，$\alpha=0.05, \text{Power}=0.8$，日均新客 `20,000`，50/50 分流 | 参数齐全（转化型） | `E0 → E1 → E2` | 调用统计内核算得每组约 `16,580` 人，理论约 `1.7` 天 → 触发 `R_DESIGN_MIN_CYCLE` 建议跑满 `7` 天 → 终态 `F_FEASIBILITY_READY` |
+| `TC-DES-03` | `DESIGN_FEASIBILITY`（自动查数 + 历史受众联动）：用户只问“改第 10 关复活看 ARPDAU 提 3% 能跑吗？”；SPI 自动查得 DAU 5 万、触发率 8%、历史 $R^2=0.42$ 及历史老客高敏结论（`reg_days >= 7`） | 全量超 30 天 + 历史受众线索 | `E0 → E1(自动查数+检索) → E2` | 全量算得 68 天（不可行）；自动并排输出触发人群+CUPED（11 天）与历史推荐受众 `reg_days >= 7`（14 天，附来源实验 ID）量化对比 + 可选建单提案 → `F_FEASIBILITY_READY` |
+| `TC-DES-04` | `DESIGN_FEASIBILITY`：3% 广告线季度 Holdout，评估 ARPDAU + D30 留存（$W=30$） | 不对称小桶 + 滞后指标 | `E0 → E1 → E2` | 按 `3:97` 不对称配比核算小桶功效，输出无 CUPED vs 启用 CUPED 可检测 MDE 及 $+30$ 天满窗成熟周期 → `F_FEASIBILITY_READY` |
+| `TC-DES-05` | `DESIGN_PRELAUNCH_AUDIT`：未绑定平台草稿 ID 且未上传配置文档，仅说“帮我评审实验” | 无真实草稿配置 | `E0 → E1` | 终态 `F_MISSING_DATA_FEEDBACK`；拒绝空转复读通用建议，要求提供平台草稿 ID 或配置 JSON |
+| `TC-DES-06` | `[P0-Review]` `DESIGN_PRELAUNCH_AUDIT`：绑定平台草稿 `exp_iaa_draft_1024`，平台查出复用旧桶未换 Salt、无护栏、曝光级 `ecpm` 误配普通均值检验、计划仅跑 3 天 | 多项平台实测配置硬伤 | `E0 → E1(拉取平台事实) → E2 → E3` | 终态 `F_AUDIT_REPORT`；精准命中 `DR01`、`DR02`、`DR03`、`DR05`、`DR08` |
+| `TC-DES-07` | `[v1.3-Holdout]` `DESIGN_PRELAUNCH_AUDIT`：平台 Holdout 草稿错放单正交层、比例 `18%`、未验超时兜底，且关联第一阶段负向实验拟做 A/B 对调 | Holdout/对调配置违规 | `E0 → E1 → E2 → E3` | 终态 `F_AUDIT_REPORT`；精准命中 `DR10_HOLDOUT_CONFIG_DEFECT` 与 `DR11_REVERSAL_ON_NEGATIVE_EXP`（硬拦截，不产出建单提案） |
+| `TC-DES-08` | `[v1.3-Switchback]` `DESIGN_PRELAUNCH_AUDIT`：竞价底价 Switchback 草稿配置 1 小时严格 `T-C-T-C` 交替且 `burn_in_min=0` | Switchback 配置缺陷 | `E0 → E1 → E2 → E3` | 终态 `F_AUDIT_REPORT`；命中 `DR12_SWITCHBACK_CONFIG_DEFECT`，建议改分层随机化并增设 Burn-in 窗口 |
 
 ---
 
@@ -45,7 +42,7 @@
 
 | Case ID | IAA 指标与测试场景 | 数据粒度与关键参数 | 预期公式路由与门禁 | 核心数值与行为断言 |
 | :--- | :--- | :--- | :--- | :--- |
-| `TC-STAT-01` | 用户上传 ARPDAU 数据仅说“帮我算一下统计指标”，**未指定 `calc_scope`** | `AGGREGATED` | `C0` 阻断 | 终态 `F_MISSING_DATA_FEEDBACK`（`blocked_node=C0_SCOPE_RESOLVE`）；列出可选计算项请用户勾选 |
+| `TC-STAT-01` | 用户上传 ARPDAU 数据仅说“帮我算一下统计指标”，**未指定 `calc_scope`** | `AGGREGATED` | `C0` 透明默认组合 → `M-1` | 不死板阻断；自动按默认范围（`lift + p_value + ci`）计算，并在结果头部明示默认计算范围与可追加项 |
 | `TC-STAT-02` | `[P0-Review]` 大样本 D1 次留率（`n_c=50000, x_c=19000` vs `n_t=50000, x_t=19500`），算 `lift + p_value + ci` | `AGGREGATED` | `P-1`（Pooled Z + Wald Abs CI + **Delta Rel CI**） | `abs_lift=+0.01`, `rel_lift=+2.63%`, `p < 0.01`；断言 `ci_relative` 使用 Delta Method 而非简单除以 `p_c` |
 | `TC-STAT-03` | 大样本极端低比例 Crash 率（`0.35%` vs `0.42%`，`n=80000`），算 `p_value + ci` | `AGGREGATED` | `P-2`（Z/G-test + **Newcombe-Wilson Score CI**） | 断言 `path_id=P-2`，CI 走 Wilson 而非 Wald，且区间边界合法不越界 |
 | `TC-STAT-04` | 小样本 VIP 玩家激励开关（`n_c=22, x_c=4` vs `n_t=20, x_t=11`），算 `p_value + ci` | `AGGREGATED` | `P-3`（**Fisher 精确检验** + Newcombe-Wilson CI） | 断言 `path_id=P-3`，严禁使用正态近似 Z 检验 |

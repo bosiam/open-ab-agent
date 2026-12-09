@@ -29,59 +29,60 @@
 
 ```mermaid
 flowchart TD
-    D0a["D0a_MODE_RESOLVE<br/>锁定五大子模式<br/>(RUNNING_GUARD | ENDED_AUDIT | AA_VERIFY | HOLDOUT_AUDIT | REVERSE_MONITOR)"]
-    D0["D0_DATA_GATE_AND_PREFLIGHT<br/>核心数据门禁、满窗Cohort检查(E006)、口径预检与平台对账(E005)"]
-    D1["D1_RANDOMIZATION_CHECK<br/>分段/全局SRM + A/A + 串组 + 流失偏差(E104) + Holdout污染(E105) + Switchback共振(E106)"]
-    D1a["D1a_SRM_SUBDIAG<br/>SRM 根因细分树(含 E101e Holdout比例漂移)"]
-    D2["D2_STATISTICAL_VALIDITY<br/>功效 / 早停 / 周期 / 离群值 / 多重检验 / 爬虫状态"]
-    D3_GATE["D3_TIME_DATA_GATE<br/>分天数据强制门禁"]
-    D3["D3_TEMPORAL_STABILITY<br/>新奇 / 学习 / 外部冲击 / 收敛性 / Switchback残留(E305)"]
-    D4["D4_METRIC_EVALUATION<br/>调用统计模块(阶段分层/方向锁定/对调一致性)<br/>硬软护栏 x 核心指标 x MVE x 稀释 x Twyman x Reversal(E306) x 叠加衰减(E409)"]
-    D5_GATE["D5_SEGMENT_DATA_GATE<br/>多维切片/跨层数据门禁"]
-    D5["D5_SEGMENT_ATTRIBUTION<br/>局部故障 / 辛普森悖论 / 异质性 / 跨层交互"]
-    D6["D6_DECISION_SYNTHESIS<br/>按子模式执行确定性终态映射 + 缺数提示汇总"]
+    D0a["锁定诊断子模式<br/>运行巡检 / 已完成对账 / A-A校验 / 保留组复盘 / 反转桶监控"]
+    D0["核心数据门禁与预检<br/>字段完备 / 满窗对齐 / 口径合法 / 平台报表复算对账"]
+    D1["随机化与数据污染校验<br/>分段或全局SRM / 串组 / 长期流失 / 保留组污染 / 周期共振"]
+    D1a["SRM根因细分<br/>局部端版本 / 触发偏差 / 突发日期 / 全局配置 / 比例漂移"]
+    D2["统计有效性校验<br/>功效 / 早停 / 自然周期 / 重尾离群 / 多重校正"]
+    D3_GATE["分天或时间片数据门禁"]
+    D3["时间稳定性与残留诊断<br/>新奇效应 / 学习效应 / 外部冲击 / 未收敛 / 时空交错残留"]
+    D4["指标评估与规则矩阵<br/>阶段分层 / 方向锁定 / 硬软护栏 / 业务显著性 / 稀释 / 异常拦截"]
+    D4a["A-A异常根因拆解<br/>分流Bug / 旧桶残留 / 公式误用 / 离群爬虫 / 埋点不对称 / 正常随机"]
+    D5_GATE["多维切片与跨层数据门禁"]
+    D5["多维归因与跨层诊断<br/>局部故障 / 辛普森悖论 / 人群异质性 / 跨层实验交互"]
+    D6["终态综合决策<br/>按子模式优先级映射唯一结论与动作提案"]
 
-    F_MISS(["F_MISSING_DATA_FEEDBACK<br/>强制反馈缺失数据/满窗Cohort与补充指引"])
-    F_INV(["F_INVALID_FIX_REQUIRED<br/>实验无效/污染/残留未清，禁止决策"])
-    F_RB(["F_ROLLBACK_IMMEDIATELY<br/>建议立即终止 / 回滚"])
-    F_HOLD(["F_HOLD_AND_OBSERVE<br/>建议继续观察 / 延长Burn-in"])
-    F_TRADE(["F_REVIEW_TRADEOFF<br/>建议业务权衡 / 定向放量"])
-    F_SHIP(["F_SHIP_RECOMMENDED<br/>建议推全上线"])
-    F_CLOSE(["F_ITERATE_OR_CLOSE<br/>无显著收益，关闭并迭代"])
-    F_AA_OK(["F_PLATFORM_HEALTHY<br/>A/A 校验通过，平台健康"])
-    F_AA_BAD(["F_PLATFORM_DEFECT_DETECTED<br/>A/A 校验失败，平台存在系统性偏差"])
-    F_H_OK(["F_HOLDOUT_VALIDATED_REFRESH<br/>Holdout累计收益成立，沉淀并刷新基线"])
-    F_H_NO(["F_HOLDOUT_NO_CUMULATIVE_GAIN<br/>Holdout无累计净增量，复盘历史迭代"])
-    F_R_OK(["F_REVERSE_CONFIRMED_CLOSE_BUCKET<br/>反转桶滞后验证通过，可关闭并回收流量"])
+    F_MISS(["缺数阻断反馈<br/>缺核心字段/满窗数据或归因切片"])
+    F_INV(["实验无效需修复<br/>禁止采信决策"])
+    F_RB(["建议立即终止或回滚"])
+    F_HOLD(["建议继续观察或先排查"])
+    F_TRADE(["建议业务权衡或定向放量"])
+    F_SHIP(["建议推全上线"])
+    F_CLOSE(["无显著收益: 关闭并迭代"])
+    F_AA_OK(["A-A通过: 平台健康"])
+    F_AA_BAD(["A-A失败: 平台存在系统偏差"])
+    F_H_OK(["保留组收益成立: 沉淀并刷新基线"])
+    F_H_NO(["保留组无累计增量: 复盘历史迭代"])
+    F_R_OK(["反转桶滞后通过: 关闭并回收流量"])
 
     D0a --> D0
-    D0 -->|缺少必需字段或未满窗删失: E002,E006| F_MISS
-    D0 -->|样本/口径/时间窗/对账阻断: E001,E003,E004,E005| F_INV
-    D0 -->|PASS| D1
+    D0 -->|"缺核心字段或滞后未满窗"| F_MISS
+    D0 -->|"样本不足/口径越界/时间错位/平台对账偏差"| F_INV
+    D0 -->|"预检通过"| D1
 
-    D1 -->|SRM 命中: E101| D1a
-    D1a -->|AA_VERIFY 模式| F_AA_BAD
-    D1a -->|SHORT_CIRCUIT| F_INV
-    D1a -->|FULL_SCAN: 标红可信度| D2
-    D1 -->|严重串组/Holdout污染: E103,E105| F_INV
-    D1 -->|PASS 或 仅警告 E102/E104/E106| D2
+    D1 -->|"命中SRM"| D1a
+    D1a -->|"A-A校验模式"| F_AA_BAD
+    D1a -->|"默认短路模式"| F_INV
+    D1a -->|"全量扫描模式: 标红可信度"| D2
+    D1 -->|"严重串组或保留组污染"| F_INV
+    D1 -->|"通过或仅轻度警告"| D2
 
     D2 --> D3_GATE
-    D3_GATE -->|有分天/时间片数据| D3
-    D3_GATE -->|缺分天数据 且 用户要求趋势排查| F_MISS
-    D3_GATE -->|缺分天数据(非强制): 记录缺数提示| D4
+    D3_GATE -->|"有分天或时间片数据"| D3
+    D3_GATE -->|"缺分天数据且用户要求查趋势"| F_MISS
+    D3_GATE -->|"缺分天数据(非强制): 记录提示"| D4
     D3 --> D4
 
-    D4 -->|AA_VERIFY: 异常命中| D4a["D4a_AA_ROOT_CAUSE<br/>A/A 异常根因拆解与解决路径(AA01-AA06)"]
-    D4a -->|AA01-AA05 确认缺陷| F_AA_BAD
-    D4a -->|AA06 疑似5%随机波动| F_HOLD
-    D4 -->|AA_VERIFY: 全部通过| F_AA_OK
-    D4 -->|负向/冲突/无效果且需排查/用户要求归因| D5_GATE
-    D4 -->|清晰结论且无需切片归因| D6
+    D4 -->|"A-A模式命中异常"| D4a
+    D4a -->|"确认平台缺陷"| F_AA_BAD
+    D4a -->|"疑似5%正常随机波动"| F_HOLD
+    D4 -->|"A-A模式全部通过"| F_AA_OK
+    D4 -->|"负向/冲突/无效果或要求归因"| D5_GATE
+    D4 -->|"清晰结论且无需下钻"| D6
 
-    D5_GATE -->|有切片或跨层数据| D5
-    D5_GATE -->|缺切片数据 且 用户要求归因定位| F_MISS
-    D5_GATE -->|缺切片数据(非强制): 记录缺数提示| D6
+    D5_GATE -->|"有切片或跨层数据"| D5
+    D5_GATE -->|"缺切片数据且用户要求定位原因"| F_MISS
+    D5_GATE -->|"缺切片数据(非强制): 记录提示"| D6
     D5 --> D6
 
     D6 --> F_RB
@@ -93,6 +94,25 @@ flowchart TD
     D6 --> F_H_NO
     D6 --> F_R_OK
 ```
+
+### 2.1 逐节点可 Review 规格总表（Node Contract Matrix）
+
+> 所有节点均**零 LLM 依赖**，严格按因果层级从底向上排查，支持「默认短路」与「全量扫描（标红可信度）」双模式。
+
+| 中文节点名 | 类型 & 确定性 | 依赖输入字段 | 确定性决策 / 计算逻辑 | 写回产物 | 出边路由条件 | 工程标识 |
+| :--- | :--- | :--- | :--- | :--- | :--- | :--- |
+| **锁定诊断子模式** | 纯规则（零 LLM） | `stage`, `is_aa_test`, `topology` | 锁定 5 大子模式：运行巡检 / 已完成对账 / A-A 校验 / 保留组复盘 / 反转桶监控 | `diag_mode` | 无条件 → 核心数据门禁与预检 | `D0a_MODE_RESOLVE` |
+| **核心数据门禁与预检** | 门禁 + 复算（零 LLM） | `runtime_data`, `MetricSpec`, 平台自算报表 | 校验字段完备、滞后满窗去删失、样本量、时间窗、口径合法性及外部平台报表独立复算对账 | `preflight_findings`, `missing_required` | 缺字段/未满窗 → 缺数阻断；硬伤/对账偏差 → 实验无效；否则 → 随机化校验 | `D0_DATA_GATE_AND_PREFLIGHT` |
+| **随机化与数据污染校验** | 纯数学 + 规则（零 LLM） | `groups`, `ramp_schedule`, `pre_period_or_aa`, `crossover_rate`, 平台层交集、时间片序列 | 灰度放量走分段 SRM 否则全局 SRM；校验串组、长期流失、平台实测保留组污染与时间片周期共振 | `randomization_findings`, `use_stage_stratified` | 命中 SRM → SRM 细分；严重串组/污染 → 实验无效；否则 → 统计有效性 | `D1_RANDOMIZATION_CHECK` |
+| **SRM 根因细分** | 纯规则 + 数学（零 LLM） | 切片样本量、触发层样本量、分天样本量、保留组占比 | 下钻定位局部端版本、触发偏差、突发日期、全局配置或保留组比例漂移 | `srm_root_cause` | A-A 模式 → 平台偏差；默认短路 → 实验无效；全量扫描 → 统计有效性 | `D1a_SRM_SUBDIAG` |
+| **统计有效性校验** | 纯数学 + 规则（零 LLM） | `runtime_data`, `planned_duration_days`, `bot_filtered`, `GlobalThresholds` | 算当前功效、查早停风险（保留组/反转桶豁免）、自然周期、离群重尾、多重校正与爬虫状态 | `validity_findings` | 无条件 → 分天数据门禁 | `D2_STATISTICAL_VALIDITY` |
+| **分天或时间片数据门禁** | 门禁（零 LLM） | `time_series`, `switchback_blocks`, `require_trend_check` | 有时间数据进趋势诊断；缺且用户显式查趋势则阻断；否则记缺数提示直跳指标评估 | `missing_optional` | 有数据 → 时间稳定性；强制缺数 → 缺数阻断；否则 → 指标评估 | `D3_TIME_DATA_GATE` |
+| **时间稳定性与残留诊断** | 纯数学 + 规则（零 LLM） | `time_series`, `switchback_blocks` | 识别新奇效应、学习效应、同日外部冲击、曲线未收敛及调用统计内核检验时空交错滞后残留 | `temporal_findings` | 无条件 → 指标评估与规则矩阵 | `D3_TEMPORAL_STABILITY` |
+| **指标评估与规则矩阵** | 纯数学 + 规则（零 LLM） | `runtime_data`, `guardrail_specs`, `mve`, `triggered_metrics`, `arm_role` | 调用统计内核做阶段分层/方向锁定复算；评估核心×硬软护栏×业务显著性矩阵、触发稀释、异常大幅度拦截与叠加衰减 | `metric_outcomes`, `alert_findings` | A-A 异常 → A-A 根因；A-A 通过 → 平台健康；需归因 → 切片门禁；否则 → 终态决策 | `D4_METRIC_EVALUATION` |
+| **A-A 异常根因拆解** | 纯规则（零 LLM） | `srm`, `bucket_reused`, 分指标假阳性分布、重尾/切片特征 | 按 1→6 优先级定位分流 Bug、旧桶残留、方差公式误用、离群爬虫、埋点不对称或 5% 正常随机波动 | `aa_root_cause`, `playbook` | 确认缺陷 → 平台存在偏差；疑似随机波动 → 继续观察 | `D4a_AA_ROOT_CAUSE` |
+| **多维切片与跨层数据门禁** | 门禁（零 LLM） | `segments`, `overlapping_exp_ids`, `require_attribution` | 有切片/跨层数据进多维归因；缺且用户要求定位下跌原因则阻断；否则记缺数提示直跳终态决策 | `missing_optional` | 有数据 → 多维归因；强制缺数 → 缺数阻断；否则 → 终态决策 | `D5_SEGMENT_DATA_GATE` |
+| **多维归因与跨层诊断** | 纯数学 + 规则（零 LLM） | `segments`, 同域重叠层实验数据 | 识别局部故障（贡献 > 70%）、辛普森悖论、人群异质性（自动沉淀至历史经验库）、全局均匀变化及跨层交互 | `attribution_findings` | 无条件 → 终态综合决策 | `D5_SEGMENT_ATTRIBUTION` |
+| **终态综合决策** | 优先级表（零 LLM） | `diag_mode`, 全部 `findings`, `metric_outcomes` | 按第 3.7 节子模式优先级表映射唯一终态，汇总缺数提示，并在适用终态附带 `ActionProposal` | `DiagnosticReport`, `action_proposal` | 按优先级映射至对应唯一终态 | `D6_DECISION_SYNTHESIS` |
 
 ---
 
@@ -124,8 +144,8 @@ flowchart TD
 | `E102_PRE_PERIOD_BIAS` | `HIGH` | 实验前历史数据或 A/A 组核心指标显著差异（`p < 0.01`） | 存在天然人群偏差或桶复用残留；建议启用 `cuped` 纠偏或换 Salt 重新分流 |
 | `E103_CROSSOVER_CONTAMINATION` | `CRITICAL` | 同一分流单元命中多个分组的比例 `> 0.5%` | 串组污染导致结论失效；排查登录态切换、设备 ID 重置 |
 | `E104_ATTRITION_CHURN_BIAS` | `HIGH` | (v1.2 新增) 长期实验（`≥ 14天`）中，Holdout/反转桶与对照侧的样本流失率差异显著（`p < 0.01`）或期末留存用户的期初历史基线失衡（`retained_baseline_p < 0.01`） | Cookie 清理、换机或选择性流失破坏了长期组间等价性；要求在 `D4` 启用 CUPED 纠偏并提示对流失偏差做敏感性复核 |
-| `E105_HOLDOUT_BASELINE_POLLUTION` | `CRITICAL` | (v1.2 新增) Holdout 流量被检测到命中了 `excluded_scope` 中的目标层实验、或实际基线版本违背声明的 `baseline_evolution_policy`、或存在严重模型/特征泄漏 | Holdout 基准池不再干净，结论失效，阻断决策并输出 `F_INVALID_FIX_REQUIRED` |
-| `E106_SWITCHBACK_PERIODIC_ALIASING` | `HIGH` | (v1.2 新增) `TOPO_SWITCHBACK` 使用严格周期交替序列（`T-C-T-C`）且组别分配与昼夜/峰谷时段高度相关 | 存在周期混杂偏差风险，强制在回归中加入时段固定效应并建议后续切换分层随机化 |
+| `E105_HOLDOUT_BASELINE_POLLUTION` | `CRITICAL` | (v1.3 自动事实校验) **平台日志或元数据交叉校验**实际检测到 Holdout 用户命中了 `excluded_scope` 中的目标层实验，或实际生效基线版本与声明不符（不靠用户手填布尔开关触发） | Holdout 基准池不再干净，结论失效，阻断决策并输出 `F_INVALID_FIX_REQUIRED` |
+| `E106_SWITCHBACK_PERIODIC_ALIASING` | `HIGH` | (v1.3 自动序列校验) **直接对 `switchback_blocks` 真实时间片序列做周期性检测**，发现其呈严格交替（`T-C-T-C`）且与昼夜/峰谷时段高度相关（不靠用户手填开关触发） | 存在周期混杂偏差风险，强制在回归中加入时段固定效应并建议后续切换分层随机化 |
 
 ### 3.3 `D2_STATISTICAL_VALIDITY`（统计有效性校验）
 

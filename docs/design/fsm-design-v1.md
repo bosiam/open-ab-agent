@@ -5,7 +5,7 @@
 各模块的完整状态转移、全量用户路径、数学公式路由与问题码枚举详见分册文档：
 
 - **模块一**：[意图识别状态机详细设计（01-intent-fsm.md）](./01-intent-fsm.md) — 含 Holdout/反转桶周期复盘子意图与 `CHECKPOINT_AUDIT` 隐式推断
-- **模块二**：[实验设计状态机详细设计（02-design-fsm.md）](./02-design-fsm.md) — 含 Baseline Domain 隔离、Holdout/Reverse/Reversal/Switchback 选型及 `DR10–DR15` 工程防污染门禁
+- **模块二**：[实验设计状态机详细设计（02-design-fsm.md）](./02-design-fsm.md) — 瘦身聚焦「自动查数可行性估算（`DESIGN_FEASIBILITY`）」与「平台草稿上线前自动体检（`DESIGN_PRELAUNCH_AUDIT`，`DR01–DR12`）」两大高价值场景
 - **模块三**：[统计学计算状态机详细设计（03-stat-calc-fsm.md）](./03-stat-calc-fsm.md) — 含指标类型 × 样本量 × 分布公式路由、相对 CI、多重对比、多因素交互、比率型 CUPED、GST/mSPRT、满窗 Cohort 右删失门禁、Reversal 两阶段检验与聚类/Switchback（含 Burn-in 与 $W_{t-1}$ 残留检验）
 - **模块四**：[问题诊断状态机详细设计（04-diagnostics-fsm.md）](./04-diagnostics-fsm.md) — 含五大诊断子模式（新增 `DIAG_HOLDOUT_AUDIT` 与 `DIAG_REVERSE_MONITOR`）、分段放量 SRM、分层数据门禁、硬/软护栏、MVE、触发稀释、Twyman 定律、跨层交互及 Holdout/Switchback/Reversal 专属诊断码
 
@@ -20,41 +20,67 @@
 3. **双模式输入统一归一化**：无论用户通过**手动上传**（CSV/Excel/JSON/文档）还是**开放接入外部实验平台**（如 `open-ab-platform`、自建或第三方平台）输入数据，均先归一化为统一的 `ExperimentContext`，并显式标注数据粒度（`AGGREGATED | ROW_LEVEL`）与爬虫清洗状态（`bot_filtered`）。
 4. **缺失信息/数据强制反馈（Mandatory Data Gate）**：在**意图入口、实验设计、统计学计算、问题诊断**四大模块中，均将“数据完备性门禁”固化为显式状态节点。缺少必需信息或数据时**禁止静默跳过或脑补默认值**，必须进入 `F_MISSING_DATA_FEEDBACK` 明确反馈给用户，并支持通过 `resume_token` 补数后断点恢复；连续追问超 `max_clarify_turns = 3` 时进入 `F_ABORT_INCOMPLETE_INPUT` 安全终止。
 
+### 1.1 节点执行模型、决策依据与单节点确定性规范
+
+为保证所有状态机图可逐节点 Review、可单测验证、可复现，全系统所有节点遵循统一契约：
+
+- **四类节点分工**：
+  1. **门禁节点**（`S4/E1/C3/D0/D3_GATE/D5_GATE`）：纯 Python 校验必需字段、数据粒度与滞后满窗 Cohort，缺项即触发 `interrupt()` 阻断并下发 `resume_token`。
+  2. **纯规则判定节点**（`E2/E3/E5`、`C1/C2/C4/C5`、`D0a/D1a/D2/D4/D4a/D5/D6`）：**零 LLM**，只做阈值比对、优先级查表与问题码打标（`DR*` / `E*` / `O*` / `AA*`）。
+  3. **纯数学计算节点**（`E4`、`C6/C7`、`D1` SRM、`D4` 复算）：**零 LLM**，调用 `stats/` 纯 Python 函数执行确定性数值计算。
+  4. **受限边界节点（全链路仅 2 处碰 LLM）**：入口 `SlotExtractor`（未提及数值强制填 `null` 交由门禁拦截）与终态后 `ReportNarrator`（经 `NumericFidelityChecker` 校验，发现任意数值/问题码篡改即回退 Jinja2 模板）。
+- **决策与流转依据**：节点执行后仅向 `GraphState` 写入结构化状态增量，下游路由全部由**纯 Python 确定性条件边（Guard Function）**按门禁布尔值、阈值表或严格优先级表决定跳转，**严禁 LLM ReAct 自由决策路径**。
+- **四类显式依赖数据**：① `ExperimentContext`（业务输入与运行数据）；② `MetricSpec` & `DomainPack`（来自 `MetricCatalogProvider` 的指标类型/别名/单位/护栏/滞后窗口）；③ `GlobalThresholds`（第 5 节 27 项可配置阈值）；④ `GraphState` 中间态（前序节点写回的 `findings` / `stat_results` / `clarify_turn`）。
+- **单节点确定性 6 条硬约束**：① 核心包物理隔离 LLM SDK；② 纯函数无外部副作用（不读系统时钟/随机网络，时间窗以数据字段为准）；③ 重采样统一用 `PCG64` + `SHA256(experiment_id:metric_name:path_id)` 派生固定种子；④ 缺数/非法值零静默兜底；⑤ 多分支条件互斥且按固定优先级求值；⑥ 由 L1 Golden Oracle（`< 1e-6`）与 L4 幂等/对称测试（连跑 10 次 bit-level 一致）持续门禁。
+
 ---
 
 ## 2. 四大状态机端到端协同总图
 
 ```mermaid
 flowchart LR
-    IN["统一输入层<br/>手动上传 / 外部实验平台开放接入"]
-    CTX["归一化上下文<br/>ExperimentContext<br/>(含 data_granularity / ramp_schedule / holdout_spec)"]
+    IN["统一输入层<br/>手动上传 / 外部实验平台接入"]
+    CTX["标准化实验上下文<br/>含数据粒度 / 放量计划 / 保留组配置"]
 
-    M1["模块一<br/>意图识别状态机<br/>(01-intent-fsm)"]
-    M2["模块二<br/>实验设计状态机<br/>(02-design-fsm)"]
-    M3["模块三<br/>统计学计算状态机<br/>(03-stat-calc-fsm)"]
-    M4["模块四<br/>问题诊断状态机<br/>(04-diagnostics-fsm)"]
+    M1["模块一<br/>意图识别与入口门禁"]
+    M2["模块二<br/>查数估算与草稿体检"]
+    M3["模块三<br/>统计学确定性计算内核"]
+    M4["模块四<br/>实验问题分层诊断"]
 
-    GATE(["强制缺失反馈终态<br/>F_MISSING_DATA_FEEDBACK<br/>(下发 resume_token)"])
-    ABORT(["安全终止终态<br/>F_ABORT_INCOMPLETE_INPUT<br/>(超最大补数轮次)"])
+    GATE(["缺数阻断反馈<br/>下发断点恢复凭证"])
+    ABORT(["安全终止<br/>连续补数超过3轮"])
 
     IN --> CTX --> M1
 
-    M1 -->|INTENT_DESIGN| M2
-    M1 -->|INTENT_STAT_CALC| M3
-    M1 -->|INTENT_DIAGNOSE| M4
+    M1 -->|可行性估算 / 草稿体检| M2
+    M1 -->|统计学计算| M3
+    M1 -->|实验诊断与决策| M4
 
-    M2 -.->|样本量/周期/DEFF/不对称Holdout功效| M3
-    M4 -.->|分段SRM/P值/CI/功效/交互/校正/残留检验| M3
+    M2 -.->|样本量 / 周期 / 小桶功效| M3
+    M4 -.->|分段SRM / P值 / CI / 残留检验| M3
     M4 -.->|无效果闭环迭代| M2
 
-    M1 -->|S4 缺数| GATE
-    M2 -->|E1/E4 缺数| GATE
-    M3 -->|C0/C2/C3 缺数或粒度/满窗不足| GATE
-    M4 -->|D0/D3/D5 缺数| GATE
+    M1 -->|入口缺数| GATE
+    M2 -->|缺基线或无草稿| GATE
+    M3 -->|缺字段或粒度不足| GATE
+    M4 -->|缺核心或切片数据| GATE
 
-    GATE -.->|用户补充信息或接入数据后断点恢复| M1
-    GATE -->|turn > max_clarify_turns| ABORT
+    GATE -.->|补数后断点恢复| M1
+    GATE -->|超过最大补数轮次| ABORT
 ```
+
+### 2.1 总图节点说明
+
+| 中文节点名 | 工程标识 | 核心职责与流转说明 |
+| :--- | :--- | :--- |
+| 统一输入层 | `IN` | 接收用户自然语言、手动上传文件（CSV/Excel/JSON/MD）或外部实验平台 ID |
+| 标准化实验上下文 | `CTX` | 将异构输入统一转换为强类型 `ExperimentContext`，标注数据粒度、爬虫状态、放量计划等 |
+| 意图识别与入口门禁 | `M1` | 负责断点恢复、数据加载与脏列名确认、意图判定及入口最小信息门禁 |
+| 查数估算与草稿体检 | `M2` | 聚焦“自动查数算样本量/周期 + 历史高敏受众推荐”与“平台草稿上线前自动体检” |
+| 统计学确定性计算内核 | `M3` | 既可独立调用，也被设计与诊断模块调用，执行精确公式路由与纯数学计算 |
+| 实验问题分层诊断 | `M4` | 按 5 大诊断子模式逐层执行门禁、随机化、有效性、趋势、指标评估、切片归因与终态决策 |
+| 缺数阻断反馈 | `F_MISSING_DATA_FEEDBACK` | 任一模块缺少必需字段、明细粒度或满窗数据时强制阻断，输出缺失清单并下发恢复凭证 |
+| 安全终止 | `F_ABORT_INCOMPLETE_INPUT` | 连续补数超过 3 轮仍缺必需项时安全终止，输出已收集摘要，严禁编造数据 |
 
 ---
 

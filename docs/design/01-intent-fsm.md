@@ -1,102 +1,104 @@
-# 模块一：意图识别状态机详细设计（Intent Recognition FSM，v1.2）
+# 模块一：意图识别状态机详细设计（v1.3 精简版）
 
-本文档完整细化 `open-ab-agent` 意图识别模块的**全量用户输入路径、多意图调度、隐式生命周期推断（含长期 Holdout / 反转桶周期复盘）、强制缺失反馈、断点恢复与防死循环安全终止机制**。
+本文档细化 `open-ab-agent` 入口意图识别模块的**全量用户输入路径、生命周期隐式推断、脏数据列名确认、入口强制缺数门禁、断点恢复与防死循环安全终止机制**。
+
+> **v1.3 精简原则**：砍掉冗余的多意图串行编排（“先算 P 值再判断推全”直接走诊断模块，诊断内部已含统计计算），并精简下游数据可自动识别的子意图，意图层只保留真正影响路由与门禁的区分。
 
 ---
 
-## 1. 全量意图与子意图枚举
+## 1. 全量意图枚举（精简后）
 
-| 主意图编码 | 子意图编码 | 典型用户输入示例 | 路由目标 |
+| 主意图（中文） | 典型用户输入示例 | 路由目标 | 工程编码（供代码/测试） |
 | :--- | :--- | :--- | :--- |
-| `INTENT_DESIGN` | `DESIGN_NEW` | “我想给首页改版设计一个 A/B 实验” | 实验设计状态机（新建路径） |
-| `INTENT_DESIGN` | `DESIGN_POWER` | “转化率 5%，想检测 5% 相对提升，需要多少样本和跑几天？” | 实验设计状态机（样本量快速路径 → 调用统计模块） |
-| `INTENT_DESIGN` | `DESIGN_REVIEW` | “帮我评审这份实验方案有没有漏洞” + 上传方案文档 / 平台草稿 ID | 实验设计状态机（方案评审路径） |
-| `INTENT_DESIGN` | `DESIGN_HOLDOUT` | “帮广告变现线设计一个季度 3% 全局 Holdout / 推全后留 5% 反转桶 / A/B 对调验证方案” | 实验设计状态机（Holdout / 反转 / Switchback 专属选型与防污染路径） |
-| `INTENT_DIAGNOSE` | `DIAG_HEALTH` | “帮我检查实验分流有没有 SRM 或埋点问题” | 问题诊断状态机（健康度优先路径） |
-| `INTENT_DIAGNOSE` | `DIAG_METRIC_DROP` | “核心转化率跌了 3%，帮我定位原因” | 问题诊断状态机（异常归因路径，强依赖切片门禁） |
-| `INTENT_DIAGNOSE` | `DIAG_DECISION` | “实验跑完 14 天了，能推全吗？” | 问题诊断状态机（全量评估与决策路径） |
-| `INTENT_DIAGNOSE` | `DIAG_HOLDOUT_AUDIT` | “Q3 广告线 3% Holdout 跑满 30 天了，帮我复盘累计净增量并决定是否刷新基线” | 问题诊断状态机（`DIAG_HOLDOUT_AUDIT` 长期 Holdout 复盘路径） |
-| `INTENT_DIAGNOSE` | `DIAG_REVERSE_MONITOR` | “插屏策略已推全 95%，5% 反转桶跑了 30 天，滞后留存正常吗、可以关闭反转桶吗？” | 问题诊断状态机（`DIAG_REVERSE_MONITOR` 反转桶长期监控路径） |
-| `INTENT_STAT_CALC` | `STAT_CUSTOM` | “用这批数据帮我算 P 值、95% CI 和 CUPED” | 统计学计算状态机 |
-| `INTENT_STAT_CALC` | `STAT_MULTI_COMPARE` | “这 4 个实验组两两对比做多重检验校正” | 统计学计算状态机（多重对比路径） |
-| `INTENT_STAT_CALC` | `STAT_FACTORIAL` | “分析这个 2×2 多因素实验的主效应和交互效应” | 统计学计算状态机（多因素路径） |
-| `INTENT_DATA_INGEST` | `INGEST_UPLOAD` / `INGEST_CONNECT` | “我上传了一份实验 CSV / 绑定外部平台实验 exp_1024” | 数据接入与校验处理器 |
-| `INTENT_KNOWLEDGE_QA` | `QA_CONCEPT` | “什么是辛普森悖论？Holdout 和反转桶有什么区别？” | 知识问答处理器 |
-| `INTENT_AMBIGUOUS` | `AMBIG_MULTI` / `AMBIG_UNCLEAR` | “帮我看看这个实验”且无任何数据；或同时问多个冲突任务 | `F_CLARIFY_INTENT` |
-| `INTENT_OUT_OF_SCOPE` | `OOS_GENERAL` | 与 A/B 实验无关的请求 | `F_OUT_OF_SCOPE` |
+| **可行性估算** | “改第 10 关复活弹窗看 ARPDAU 提 3%，能跑吗？要跑几天？” | 实验设计（自动查数估算） | `INTENT_DESIGN / DESIGN_FEASIBILITY` |
+| **草稿上线前体检** | “帮我上线前体检一下平台草稿 `exp_1024`” + 草稿 ID / 配置 | 实验设计（平台草稿体检） | `INTENT_DESIGN / DESIGN_PRELAUNCH_AUDIT` |
+| **实验诊断与决策** | “实验跑完 14 天了能推全吗？”“帮查有没有 SRM”“复盘 3% Holdout / 反转桶” | 问题诊断（子模式由数据自动锁定） | `INTENT_DIAGNOSE / DIAG_DECISION` |
+| **异常下跌归因** | “核心转化率跌了 3%，帮我定位哪个端/渠道出问题” | 问题诊断（强依赖趋势/切片门禁） | `INTENT_DIAGNOSE / DIAG_METRIC_DROP` |
+| **独立统计学计算** | “用这批数据帮我算 P 值、CI、CUPED / 多组校正 / 交互效应” | 统计学计算（拓扑由数据自动识别） | `INTENT_STAT_CALC` |
+| **纯数据接入校验** | “我上传了一份实验 CSV / 绑定外部平台实验 `exp_1024`” | 数据接入与校验 | `INTENT_DATA_INGEST` |
+| **方法论与口径问答** | “什么是辛普森悖论？Holdout 和反转桶有什么区别？” | 知识问答（不触发门禁） | `INTENT_KNOWLEDGE_QA` |
+| **意图不明 / 冲突** | “帮我看看这个实验”（无数据）；或同时问“新建实验”和“查昨天线上暴跌” | 请用户澄清 | `INTENT_AMBIGUOUS` |
+| **领域外请求** | 与 A/B 实验无关的请求 | 礼貌拒绝 | `INTENT_OUT_OF_SCOPE` |
 
 ---
 
 ## 2. 状态转移全路径图
 
 ```mermaid
-stateDiagram-v2
-    [*] --> S0_INIT
-    S0_INIT --> S1_RESUME_CHECK
+flowchart TD
+    S0["会话初始化"]
+    S1["断点恢复与轮次检查"]
+    S1b["输入合法性预检"]
+    S2["数据加载与标准化"]
+    S2b["脏列名与单位人工确认"]
+    S3["意图判定与生命周期推断"]
+    S4["入口最小信息门禁"]
 
-    S1_RESUME_CHECK --> F_ABORT_INCOMPLETE_INPUT: clarify_turn > max_clarify_turns(3)
-    S1_RESUME_CHECK --> S2_CONTEXT_LOAD: 携带 resume_token 且补充了文件/平台ID
-    S1_RESUME_CHECK --> S4_DATA_GATE: 携带 resume_token 且补充了文本参数
-    S1_RESUME_CHECK --> S1b_INPUT_PRECHECK: 新会话 / 无 resume_token
+    F_REJ(["拒绝无效输入"])
+    F_OOS(["领域外拦截"])
+    F_ING(["完成数据接入并等待指令"])
+    F_QA(["方法论与口径问答"])
+    F_CLR(["意图澄清选项"])
+    F_MISS(["缺数阻断反馈<br/>下发恢复凭证"])
+    F_ABT(["安全终止<br/>补数超过3轮"])
+    F_DES(["路由至: 查数估算与草稿体检"])
+    F_DIAG(["路由至: 实验问题诊断"])
+    F_STAT(["路由至: 统计学计算"])
 
-    S1b_INPUT_PRECHECK --> F_REJECT_INVALID: 空输入 / 乱码
-    S1b_INPUT_PRECHECK --> S2_CONTEXT_LOAD: 含手动上传文件或外部平台ID
-    S1b_INPUT_PRECHECK --> S3_INTENT_CLASSIFY: 仅自然语言文本
+    S0 --> S1
+    S1 -->|"补数超过3轮"| F_ABT
+    S1 -->|"断点恢复且含新文件/平台ID"| S2
+    S1 -->|"断点恢复且仅补文本参数"| S4
+    S1 -->|"新会话"| S1b
 
-    S2_CONTEXT_LOAD --> F_MISSING_DATA_FEEDBACK: 解析失败 / 平台鉴权或拉取失败
-    S2_CONTEXT_LOAD --> S2b_SCHEMA_CONFIRM: 手动上传存在列名或单位歧义
-    S2_CONTEXT_LOAD --> S3_INTENT_CLASSIFY: 归一化为 ExperimentContext 成功
+    S1b -->|"空输入或乱码"| F_REJ
+    S1b -->|"含文件或平台ID"| S2
+    S1b -->|"仅自然语言"| S3
 
-    S2b_SCHEMA_CONFIRM --> S3_INTENT_CLASSIFY: 用户确认字段映射与单位(interrupt 恢复)
+    S2 -->|"解析或平台拉取失败"| F_MISS
+    S2 -->|"存在列名或单位歧义"| S2b
+    S2 -->|"标准化成功"| S3
 
-    S3_INTENT_CLASSIFY --> F_OUT_OF_SCOPE: 非A/B领域
-    S3_INTENT_CLASSIFY --> F_HANDOFF_INGEST: 仅数据接入/格式校验
-    S3_INTENT_CLASSIFY --> F_HANDOFF_QA: 纯方法论问答(无实验上下文)
-    S3_INTENT_CLASSIFY --> S3b_MULTI_INTENT_RESOLVE: 命中多个主意图
-    S3_INTENT_CLASSIFY --> F_CLARIFY_INTENT: 意图不明且无法由上下文推断
-    S3_INTENT_CLASSIFY --> S4_DATA_GATE: 单一主意图锁定(显式或推断)
+    S2b -->|"用户确认映射后继续"| S3
 
-    S3b_MULTI_INTENT_RESOLVE --> S4_DATA_GATE: 存在确定性先后依赖(如 先统计计算->再诊断)
-    S3b_MULTI_INTENT_RESOLVE --> F_CLARIFY_INTENT: 存在冲突意图(如 同时新建设计与诊断同一未明实验)
+    S3 -->|"非A/B领域"| F_OOS
+    S3 -->|"仅数据接入"| F_ING
+    S3 -->|"纯概念或口径问答"| F_QA
+    S3 -->|"意图不明或存在冲突"| F_CLR
+    S3 -->|"锁定单一意图"| S4
 
-    S4_DATA_GATE --> F_ABORT_INCOMPLETE_INPUT: 缺数且已达最大追问轮次(3)
-    S4_DATA_GATE --> F_MISSING_DATA_FEEDBACK: 入口必需信息或数据缺失(强制反馈)
-    S4_DATA_GATE --> F_ROUTE_DESIGN: 门禁通过 -> 实验设计状态机
-    S4_DATA_GATE --> F_ROUTE_DIAGNOSE: 门禁通过 -> 问题诊断状态机
-    S4_DATA_GATE --> F_ROUTE_STAT_CALC: 门禁通过 -> 统计学计算状态机
+    S4 -->|"缺必需项且超3轮"| F_ABT
+    S4 -->|"缺入口必需项"| F_MISS
+    S4 -->|"进入设计模块"| F_DES
+    S4 -->|"进入诊断模块"| F_DIAG
+    S4 -->|"进入统计计算模块"| F_STAT
 ```
+
+### 2.1 逐节点可 Review 规格总表（Node Contract Matrix）
+
+| 中文节点名 | 类型 & 确定性 | 依赖输入字段 | 确定性决策 / 处理逻辑 | 写回产物 | 工程标识 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **会话初始化** | 纯规则（零 LLM） | `thread_id`, `user_input` | 加载 L1 会话工作态，分配 `trace_id` | `GraphState` 初始态 | `S0_INIT` |
+| **断点恢复与轮次检查** | 纯规则（零 LLM） | `resume_token`, `clarify_turn`, `GlobalThresholds.max_clarify_turns` | `clarify_turn > 3` 直接安全终止；携带恢复凭证时合并新旧上下文，按补充类型跳「数据加载」或直跳「入口门禁」 | 合并后的 `ExperimentContext` | `S1_RESUME_CHECK` |
+| **输入合法性预检** | 纯规则（零 LLM） | `user_text`, `files`, `experiment_id` | 空输入/乱码拦截；含文件或平台 ID 进数据加载，纯文本进意图判定 | 路由标记 | `S1b_INPUT_PRECHECK` |
+| **数据加载与标准化** | 解析器 + SPI（零 LLM） | `files` / `experiment_id`, `MetricCatalogProvider` | 解析 CSV/Excel/JSON 或调平台 SPI 拉数，归一化为 `ExperimentContext` 并标注数据粒度与爬虫状态；失败即阻断 | `ExperimentContext`, `schema_ambiguities` | `S2_CONTEXT_LOAD` |
+| **脏列名与单位人工确认** | 人工确认门禁（`interrupt`） | `schema_ambiguities`, `MetricSpec.aliases/unit` | 优先用指标别名自动匹配；仍有低置信度列名或单位歧义（如分/元、38.5 vs 0.385）时挂起请用户确认 | 确认后的字段映射表 | `S2b_SCHEMA_CONFIRM` |
+| **意图判定与生命周期推断** | 受限抽取 + 确定性优先级 | `user_text`, `ExperimentContext.(stage, topology)` | 按第 3 节 6 级优先级严格匹配；无显式意图但有数据时按实验阶段确定性推断（草稿→体检，运行中/已结束/复盘→诊断） | `intent`, `sub_intent`, `require_attribution` | `S3_INTENT_CLASSIFY` |
+| **入口最小信息门禁** | 门禁（零 LLM） | `intent`, `ExperimentContext` | 仅校验进入目标模块所需的最小启动信息（细粒度门禁由子模块二次把关）；缺项未超限阻断并下发恢复凭证 | `missing_required`, `resume_token` | `S4_DATA_GATE` |
 
 ---
 
-## 3. 全路径确定性规则明细
+## 3. 意图判定严格优先级规则
 
-### 3.1 断点恢复与防死循环安全终止（`S1_RESUME_CHECK`）
-- 当上一轮因缺失信息/数据进入 `F_MISSING_DATA_FEEDBACK` 时，系统下发 `resume_token` 并持久化当前 `ExperimentContext`、`blocked_node` 与 `clarify_turn` 计数。
-- 用户补充文件/外部平台 ID 或文本槽位后，状态机合并新旧上下文，直接跳回原阻塞节点继续校验，不重复走全流程。
-- **防死循环终止（`F_ABORT_INCOMPLETE_INPUT`）**：当连续追问/补数轮次超过 `max_clarify_turns = 3` 仍缺少 Hard Required 信息时，强制进入 `F_ABORT_INCOMPLETE_INPUT`，安全终止会话并输出当前已收集上下文摘要与剩余缺失项清单，**严禁静默编造数据继续执行**。
-
-### 3.2 数据加载、脏数据映射确认与归一化（`S2_CONTEXT_LOAD` & `S2b_SCHEMA_CONFIRM`）
-- **手动上传路径**：支持 CSV / Excel / JSON / Markdown 文档解析，自动抽取分组表、指标统计量、分天数据、切片数据与实验元信息；若解析报错（编码错误、列名无法映射、空表），强制进入 `F_MISSING_DATA_FEEDBACK`（错误码 `INGEST_PARSE_ERR`），返回标准模板与具体出错行/列。
-- **脏数据映射确认门禁（`S2b_SCHEMA_CONFIRM`）**：当手动上传表格存在低置信度列名匹配或单位歧义（如百分比 `38.5` vs `0.385`、金额“分” vs “元”）时，通过 LangGraph `interrupt()` 挂起请用户确认字段映射与单位，确认后再进入 `S3`。
-- **外部系统开放接入路径（可插拔 SPI）**：通过标准化 `ExperimentMetaProvider`、`MetricCatalogProvider`、`ExperimentDataProvider` 端口拉取数据（v1 默认对接 `open-ab-platform`，同时支持独立指标系统或上游 Data Agent）；若鉴权失败、实验 ID 不存在或超时，强制进入 `F_MISSING_DATA_FEEDBACK`（错误码 `PLATFORM_AUTH_ERR` / `PLATFORM_NOT_FOUND` / `PLATFORM_TIMEOUT`）。
-- **粒度与清洗元信息标注**：加载成功后必须显式标注 `data_granularity ∈ {AGGREGATED, ROW_LEVEL}` 与 `bot_filtered ∈ {true, false, unknown}`，供下游统计与诊断门禁使用。
-
-### 3.3 意图判定优先级与隐式推断（`S3_INTENT_CLASSIFY`）
-按以下严格顺序匹配，避免规则冲突：
-1. **领域外过滤**：与 A/B 测试、实验设计、统计推断、指标分析均无关联 → `F_OUT_OF_SCOPE`。
-2. **纯接入指令**：仅要求上传/绑定/校验数据且未提出设计/计算/诊断诉求 → `F_HANDOFF_INGEST`。
-3. **纯知识问答**：无实验上下文且句式为概念/公式/方法论咨询 → `F_HANDOFF_QA`。
-4. **多意图检测（`S3b_MULTI_INTENT_RESOLVE`）**：
-   - **可串行编排组合**（例如“先帮我算一下 P 值和 CI，再判断能不能上线”）：自动排期为 `INTENT_STAT_CALC` → `INTENT_DIAGNOSE` 流水线，进入 `S4_DATA_GATE` 并合并检查两阶段必需数据。
-   - **冲突组合**（例如未指明具体实验时同时要求“从零设计”和“诊断线上异常”）：进入 `F_CLARIFY_INTENT` 请用户二选一或拆分会话。
-5. **显式单意图命中**：锁定 `INTENT_DESIGN` / `INTENT_DIAGNOSE` / `INTENT_STAT_CALC` 及子意图 → `S4_DATA_GATE`。
-6. **无显式意图但携带实验上下文（确定性推断）**：
-   - `stage == DRAFT`（仅有方案/基线/流量，无实验结果数据）→ 推断 `INTENT_DESIGN (DESIGN_REVIEW)`；
-   - `stage == CHECKPOINT_AUDIT`（长期 Holdout 或推全后反转桶的周期性复盘数据）→ 按 `topology` / `holdout_spec.holdout_type` 确定性推断 `INTENT_DIAGNOSE (DIAG_HOLDOUT_AUDIT)` 或 `INTENT_DIAGNOSE (DIAG_REVERSE_MONITOR)`；
-   - `stage ∈ {RUNNING, ENDED}`（含曝光与指标结果数据）→ 推断 `INTENT_DIAGNOSE (DIAG_DECISION)`；
-   - `stage == UNKNOWN`（仅有一组原始数值表，无法判断是基线还是实验结果）→ `F_CLARIFY_INTENT`（请用户确认是做实验设计、统计计算还是实验诊断）。
-7. **兜底**：无显式意图且无数据 → `F_CLARIFY_INTENT`（返回固定 4 项功能菜单）。
-
-### 3.4 入口强制门禁（`S4_DATA_GATE`）
-- 入口门禁只校验**进入目标状态机所需的最小启动信息**，更细粒度的字段门禁由各子状态机内部节点（`E1` / `D0` / `C3`）二次把关。
-- 任一入口必需项缺失 → 强制进入 `F_MISSING_DATA_FEEDBACK`，输出缺失字段、原因与补充指引。
+按以下 1 → 6 顺序求值，避免规则冲突：
+1. **领域外过滤**：与 A/B 测试、实验设计、统计推断、指标分析均无关联 → 领域外拦截（`F_OUT_OF_SCOPE`）。
+2. **纯接入指令**：仅要求上传/绑定/校验数据且未提出计算或诊断诉求 → 完成接入等待指令（`F_HANDOFF_INGEST`）。
+3. **纯知识问答**：无实验上下文且为概念/公式/规范咨询 → 方法论与口径问答（`F_HANDOFF_QA`，通用概念由受限 LLM 作答，系统/企业规范辅以轻量文档检索）。
+4. **冲突检测与合并**：
+   - 若同时要求“算 P 值/CI + 判断能不能推全” → 直接归并为**实验诊断与决策**（诊断内部会调用统计内核算 P 值和 CI，不重复算两遍）；
+   - 若提出两个互相冲突的无关联任务（如未指明实验时同时要求“查数设计新实验”和“查昨天线上暴跌”） → 意图澄清（`F_CLARIFY_INTENT`）。
+5. **显式单意图命中**：锁定可行性估算 / 草稿体检 / 实验诊断 / 异常归因 / 统计学计算 → 进入入口门禁。
+6. **无显式意图但携带上下文（生命周期确定性推断）**：
+   - 草稿态（`DRAFT`）→ 自动推断为**草稿上线前体检**；
+   - 周期复盘态（`CHECKPOINT_AUDIT`）或运行中/已结束（`RUNNING / ENDED`）→ 自动推断为**实验诊断与决策**；
+   - 未知态（`UNKNOWN`）或无任何数据 → 意图澄清（`F_CLARIFY_INTENT`）。

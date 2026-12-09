@@ -22,6 +22,7 @@ flowchart TB
         P2["MetricCatalogProvider<br/>指标字典 / MVE / 护栏 / 历史基线"]
         P3["ExperimentDataProvider<br/>汇总统计 / 分天趋势 / 切片 / 明细"]
         P4["VisualizationPublisher<br/>确定性 ChartSpec IR 发布端口"]
+        P5["ExperimentActionPort (可选/默认关闭)<br/>ActionProposal 写操作端口"]
     end
 
     subgraph Runtime["外层编排运行时 (LangGraph StateGraph)"]
@@ -35,16 +36,18 @@ flowchart TB
         C4["viz/chart_spec.py<br/>平台中立的确定性 ChartSpec IR"]
     end
 
-    subgraph Adapters_Out["可视化与交互输出适配器 (Pluggable Outbound Adapters)"]
+    subgraph Adapters_Out["可视化、交互与操作输出适配器 (Pluggable Outbound Adapters)"]
         O1["OpenABPlatformChartAdapter<br/>发布至 open-ab-platform 图表模块"]
         O2["BIChartAdapter<br/>发布至外部 BI 看板"]
         O3["DataAgentChartAdapter<br/>委托 Data Agent 渲染发布"]
         O4["InlineChartAdapter<br/>ECharts / Vega-Lite JSON 直出"]
         O5["MCP Server / FastAPI / CLI"]
+        O6["Agent + Platform Skill / ActionAdapter<br/>人工确认后操作 open-ab-platform 实验"]
     end
 
     Adapters_In --> Ports --> Runtime --> Core
     Core --> P4 --> Adapters_Out
+    Core -.->|ActionProposal| P5 -.-> O6
 ```
 
 ### 核心设计决策说明
@@ -89,17 +92,20 @@ open-ab-agent/
 │   └── open_ab_agent/
 │       ├── schemas/                          # Pydantic v2 强类型契约（零框架依赖）
 │       │   ├── context.py                    # ExperimentContext / RampStage / LayerContext / HoldoutSpec / SwitchbackSpec
+│       │   ├── semantics.py                  # 轻量指标语义契约（MetricSpec / MetricRelation / DomainPack）
 │       │   ├── feedback.py                   # MissingDataFeedback / SchemaConfirmRequest
 │       │   ├── stat_result.py                # StatComputationResult / FormulaMetadata
 │       │   ├── diagnostic.py                 # DiagnosticFinding / DiagnosticReport
 │       │   ├── design.py                     # ExperimentDesignPlan / RiskFinding
+│       │   ├── action.py                     # ActionProposal（标准实验操作提案契约，默认只读产出）
 │       │   ├── chart_spec.py                 # 平台中立的确定性 ChartSpec IR
 │       │   └── config.py                     # GlobalThresholds（27项可配置阈值）
 │       ├── ports/                            # 六边形架构标准化 SPI 接口（Protocol / ABC）
 │       │   ├── experiment_meta.py            # ExperimentMetaProvider
 │       │   ├── metric_catalog.py             # MetricCatalogProvider
 │       │   ├── experiment_data.py            # ExperimentDataProvider
-│       │   └── visualization.py              # VisualizationPublisher
+│       │   ├── visualization.py              # VisualizationPublisher
+│       │   └── experiment_action.py          # ExperimentActionPort（可选写端口，默认不启用）
 │       ├── stats/                            # 纯函数无副作用统计计算内核（零框架、零LLM）
 │       │   ├── proportion.py / mean.py / ratio.py / quantile.py
 │       │   ├── relative_ci.py / cuped.py / multiplicity.py / factorial.py
@@ -121,9 +127,11 @@ open-ab-agent/
 │       ├── adapters/                         # 可插拔适配器实现
 │       │   ├── upload/                       # ManualUploadAdapter (CSV/Excel/JSON/MD + Polars)
 │       │   ├── open_ab_platform/             # v1 默认参考实现：对接 bosiam/open-ab-platform
-│       │   ├── metric_system/                # 独立指标系统适配器模板
+│       │   ├── metric_system/                # LocalYamlMetricCatalogAdapter（默认兜底）+ 独立指标系统适配器模板
 │       │   ├── data_agent/                   # 上游 Data Agent 适配器（HTTP / MCP Client）
 │       │   └── viz/                          # OpenABPlatformChart / BIChart / DataAgentChart / Inline
+│       ├── domain_packs/                     # 可插拔业务域配置包（静态 YAML，不写死在 FSM 中）
+│       │   └── iaa_game.yaml                 # v1 内置 IAA 游戏指标语义字典、默认护栏与排查模板
 │       ├── llm/                              # 受限 LLM 幻觉隔离防火墙
 │       │   ├── provider.py / slot_extractor.py / report_narrator.py / numeric_fidelity.py
 │       ├── mcp_server/                       # 对外暴露 MCP Server（design / stat_calc / diagnose）
@@ -164,6 +172,11 @@ class ExperimentDataProvider(Protocol):
 class VisualizationPublisher(Protocol):
     """核心内核只产出 ChartSpec IR，由适配器决定发布到 AB 平台 / BI 看板 / Data Agent / 前端内联"""
     async def publish(self, charts: list[ChartSpec], ctx: UpstreamContext | None = None) -> list[PublishedChartRef]: ...
+
+class ExperimentActionPort(Protocol):
+    """可选写操作端口（默认不挂载/只读）；仅在人工显式确认 ActionProposal 后由平台适配器或外部 Skill 执行"""
+    async def preview_action(self, proposal: ActionProposal, ctx: UpstreamContext) -> ActionDiffPreview: ...
+    async def execute_action(self, proposal: ActionProposal, approval_token: str, ctx: UpstreamContext) -> ActionExecutionResult: ...
 ```
 
 - **与 `open-ab-platform` 的边界（`open-ab-spec` v1）**：
@@ -217,13 +230,64 @@ LangGraph 的 Checkpointer 仅解决“单次图执行的断点快照”，而�
 - **不自建多租户 RBAC**：权限控制归属上游实验平台、指标系统或企业网关；Agent 仅通过可选的 `UpstreamContext`（如 `workspace_id / auth_token`）向外部 SPI 透传身份凭据，本地会话仅按 `thread_id` 隔离，审计依靠 `trace_id + route_trace` 日志即可。
 - **隐私脱敏与输入安全**：`ROW_LEVEL` 明细中的 `user_id / device_id` 进内存时做单向加盐 SHA-256 脱敏，严禁明文 PII 进入日志或 LLM 上下文；严禁任何 `eval/exec` 动态执行表达式。
 
+### 4.8 轻量指标语义契约、业务域包（Domain Pack）与知识库边界
+
+为避免过度设计并严守“确定性优先 + 上游收口数据”的架构红线，系统**不自建重型 BI 语义层**（物理表建模、Join 路径与 NL2SQL 职责归属上游实验平台或 Data Agent），且**严禁将统计公式路由、门禁阈值或诊断规则（`DR01–DR12`、`E001–E505`、`AA01–AA06`）放入向量库靠 RAG 概率召回**。在此边界下，仅引入三项最小必要的轻量设计：
+
+1. **轻量指标语义契约（`schemas/semantics.py` + `MetricCatalogProvider`）**：
+   - 将现有 `MetricCatalogProvider` SPI 的 `MetricSpec` 契约结构化，并提供默认本地声明式实现 `LocalYamlMetricCatalogAdapter`（无外部指标中台时开箱即用；接入外部指标中台或 `open-ab-platform` 时优先由外部覆盖）。
+   - 核心字段：
+     ```yaml
+     MetricSpec:
+       metric_id: string                       # 标准标识，如 ecpm / arpdau / d1_retention / crash_rate
+       display_name: string
+       aliases: [string]                       # 同义词/常见表头，供 SlotExtractor 消歧与 S2b 自动列映射
+       metric_type: proportion | mean | ratio | quantile
+       direction: higher_is_better | lower_is_better | neutral
+       unit: ratio | percent | currency_usd | currency_cny | currency_fen | ms | sec | count
+       numerator_field: string | null          # 比率型指标分子字段（用于自动识别 Delta Method）
+       denominator_field: string | null        # 比率型指标分母字段
+       cohort_window_days: integer | null      # 滞后成熟窗口 W（非空时自动联动 E006 满窗门禁）
+       default_guardrail_kind: hard | soft | null
+       default_ni_margin: number | null        # 软护栏默认非劣效边界
+       default_mve: number | null              # 默认业务最小可行效应
+       decomposition:                          # 可选轻量指标拆解树（用于 E3 代理指标推荐与 D4/D5 归因解释）
+         formula_type: product | ratio | sum
+         components: [string]                  # 如 arpdau = imp_per_dau * ecpm / 1000
+     ```
+   - **直接收益**：减少 `S2b_SCHEMA_CONFIRM` 反复弹窗确认、降低 `SlotExtractor` 槽位歧义，并让 `E3` / `C2` / `C3` / `D0` 自动识别比率指标、硬护栏与滞后窗口。
+2. **可插拔业务域包（`domain_packs/`）**：
+   - 将行业/业务强相关的先验配置（指标语义字典、基线参考、默认护栏组合、常见根因排查建议模板）沉淀为静态声明式 YAML 包（v1 内置 `domain_packs/iaa_game.yaml`，后续可按需扩展电商、推荐、广告投放等域），避免业务特化逻辑写死在 FSM 代码中。
+3. **知识库与历史经验边界（Phase 4+ 按需演进，仅作 Advisory）**：
+   - **`F_HANDOFF_QA` 概念与规范问答**：通用统计学概念直接由 LLM 回答；针对本系统口径定义与企业私有实验规范，提供轻量 Markdown 文档检索（不强绑重型向量数据库）。
+   - **历史实验经验库（基于 L3 `history_store` 演进）**：沉淀团队历史实验结论（特别是 `D5` 产出的 `E503` 异质性切片结论）与复盘文档，支持在 `DESIGN_FEASIBILITY`（`E1/E2`）中推荐高敏受众圈选规则（须附来源实验 ID/文档引用，并联动真实流量量化测算周期），以及在诊断（`D5/D6`）时作为**辅助参考提示（Advisory）**展示，**严禁覆盖或修改确定性 FSM 的问题码与终态判定**。
+
+### 4.9 `Agent + Skill` 实验操作通道与 `ActionProposal` 写边界
+
+为打通“设计 → 建草稿”与“诊断 → 暂停/回滚/调流/推全/关桶”的闭环，同时保持 `open-ab-agent` 核心默认只读、零生产写风险，系统通过 **契约先行 + 执行外置** 预留操作 `open-ab-platform` 的通道：
+
+1. **标准化动作提案契约（`schemas/action.py`）**：
+   - 仅在明确终态产出可选、机器可读的 `ActionProposal`：
+     - `F_FEASIBILITY_READY` → `CREATE_EXPERIMENT_DRAFT`（`risk_level: LOW`）
+     - `F_ROLLBACK_IMMEDIATELY` → `PAUSE_OR_ROLLBACK`（`risk_level: HIGH`）
+     - `F_SHIP_RECOMMENDED` → `SHIP_OR_RAMP_TRAFFIC`（`risk_level: HIGH`）
+     - `F_REVERSE_CONFIRMED_CLOSE_BUCKET` → `CLOSE_REVERSE_BUCKET`（`risk_level: HIGH`）
+     - `F_HOLDOUT_VALIDATED_REFRESH` → `REFRESH_HOLDOUT_BASELINE`（`risk_level: HIGH`）
+   - 契约字段：`action_type`、`experiment_id`、`payload_diff`、`risk_level (LOW | HIGH)`、`requires_human_confirm: true`、`idempotency_key`、`rationale_summary`。
+2. **双执行通道（读写严格隔离）**：
+   - **通道 A（推荐，宿主 `Agent + Skill` 编排态）**：`open-ab-agent` 保持 100% 纯只读（作为 MCP Server / Skill 提供确定性设计、计算与诊断）；宿主 Agent 加载配套的 `open-ab-platform` 操作 Skill（封装平台 API/CLI 调用与人工确认 SOP），直接消费 `ActionProposal` 并在宿主侧完成确认与平台操作。
+   - **通道 B（可选，独立服务直连态）**：若需 `open-ab-agent` 自身直连平台执行操作，可通过可选 SPI `ExperimentActionPort` 挂载平台写适配器，并在执行前强制经过 LangGraph `interrupt()` 展示 `ActionDiffPreview` 供人工确认。
+3. **生产安全红线**：
+   - **严禁静默自动执行**：任何 FSM 终态均不得未经人工显式批准自动触发线上实验变更；
+   - **权限与审批归属平台**：所有写操作必须透传用户态 `UpstreamContext` 凭据，由 `open-ab-platform` 侧执行真实 RBAC、审批流与审计校验，并强制校验 `idempotency_key` 防止重复提交。
+
 ---
 
 ## 5. 分阶段研发落地路线（Implementation Roadmap）
 
 | 阶段 | 核心交付物 | 验收门禁 |
 | :--- | :--- | :--- |
-| **Phase 1：契约、端口与统计内核** | `pyproject.toml` + `schemas/`（含 `ChartSpec` / `HoldoutSpec` / `SwitchbackSpec`）+ `ports/` SPI + `stats/` 全部 13 个纯函数模块 | L1 Golden Oracle 单测 100% 通过（对齐 SciPy/Statsmodels，误差 `< 1e-6`） |
+| **Phase 1：契约、端口与统计内核** | `pyproject.toml` + `schemas/`（含 `semantics.py` / `action.py` / `ChartSpec` / `HoldoutSpec` / `SwitchbackSpec`）+ `ports/` SPI（含可选 `ExperimentActionPort`）+ `LocalYamlMetricCatalogAdapter` & `domain_packs/iaa_game.yaml` + `stats/` 全部 13 个纯函数模块 | L1 Golden Oracle 单测 100% 通过（对齐 SciPy/Statsmodels，误差 `< 1e-6`） |
 | **Phase 2：纯规则内核 + LangGraph 四大图与会话记忆** | `core/gates.py` + `core/rules/` + `memory/`（三层会话记忆）+ `graphs/`（LangGraph `StateGraph` + `interrupt()` + `SqliteSaver`） | 70 条 IAA 自动化测试（L2 + L3 多轮补数与跨轮指代 + L4 幂等对称）100% 通过 |
-| **Phase 3：适配器与开放接入** | `ManualUploadAdapter`（Polars + `S2b_SCHEMA_CONFIRM`）+ `OpenABPlatformAdapter`（对接 `open-ab-platform`）+ `InlineChartAdapter` + `MCP Server` | 手动上传与 Mock `open-ab-platform` 端到端全链路集成测试通过 |
-| **Phase 4：LLM 防火墙与服务化** | `llm/`（`SlotExtractor` + `NumericFidelityChecker`）+ L5 评测集 + FastAPI（SSE + `to_thread`）+ CLI | L5 评测幻觉率 `0%`；无 LLM 纯确定性模式与 LLM 模式均可独立部署 |
+| **Phase 3：适配器与开放接入** | `ManualUploadAdapter`（Polars + `S2b_SCHEMA_CONFIRM`）+ `OpenABPlatformAdapter`（对接 `open-ab-platform`）+ `InlineChartAdapter` + `MCP Server` + `open-ab-platform` 操作 Skill 衔接规范 | 手动上传与 Mock `open-ab-platform` 端到端全链路集成测试（含 `ActionProposal` 人工确认门禁）通过 |
+| **Phase 4：LLM 防火墙与服务化** | `llm/`（`SlotExtractor` + `NumericFidelityChecker` + `F_HANDOFF_QA` 轻量文档检索）+ L5 评测集 + FastAPI（SSE + `to_thread`）+ CLI | L5 评测幻觉率 `0%`；无 LLM 纯确定性模式与 LLM 模式均可独立部署 |
