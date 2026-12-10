@@ -1,0 +1,106 @@
+domain_id: iaa_game
+display_name: IAA 广告变现游戏域
+metrics:
+  - metric_id: arpdau
+    display_name: 人均广告收入 (ARPDAU)
+    aliases: ["arpdau", "人均广告收入", "广告arpdau", "人均变现", "单日人均收入"]
+    metric_type: mean
+    direction: higher_is_better
+    unit: currency_usd
+    decomposition:
+      formula_type: product
+      components: ["impressions_per_dau", "ecpm"]
+
+  - metric_id: ecpm
+    display_name: 千次展示收入 (eCPM)
+    aliases: ["ecpm", "千展", "千次展示收入", "千展收入"]
+    metric_type: ratio
+    direction: higher_is_better
+    unit: currency_usd
+    numerator_field: revenue
+    denominator_field: impressions
+
+  - metric_id: d1_retention
+    display_name: 次日留存率 (D1)
+    aliases: ["d1_retention", "次留", "次日留存", "次日留存率", "d1留存", "d1"]
+    metric_type: proportion
+    direction: higher_is_better
+    unit: ratio
+    default_guardrail_kind: soft
+    default_ni_margin: 0.005
+
+  - metric_id: d7_retention
+    display_name: 七日留存率 (D7)
+    aliases: ["d7_retention", "七留", "七日留存", "7日留存", "d7留存", "d7"]
+    metric_type: proportion
+    direction: higher_is_better
+    unit: ratio
+    cohort_window_days: 7
+    default_guardrail_kind: soft
+    default_ni_margin: 0.005
+
+  - metric_id: d30_retention
+    display_name: 三十日留存率 (D30)
+    aliases: ["d30_retention", "三十日留存", "30日留存", "d30留存", "d30"]
+    metric_type: proportion
+    direction: higher_is_better
+    unit: ratio
+    cohort_window_days: 30
+    default_guardrail_kind: soft
+    default_ni_margin: 0.005
+
+  - metric_id: rv_penetration
+    display_name: 激励视频渗透率
+    aliases: ["rv_penetration", "激励视频渗透率", "激励渗透率", "rv渗透率"]
+    metric_type: proportion
+    direction: higher_is_better
+    unit: ratio
+
+  - metric_id: rv_views_per_dau
+    display_name: 人均激励视频观看次数
+    aliases: ["rv_views_per_dau", "人均激励次数", "人均广告观看次数", "rv人均次数"]
+    metric_type: mean
+    direction: higher_is_better
+    unit: count
+
+  - metric_id: ad_fill_rate
+    display_name: 广告填充率
+    aliases: ["ad_fill_rate", "填充率", "广告填充率"]
+    metric_type: ratio
+    direction: higher_is_better
+    unit: ratio
+    numerator_field: filled_requests
+    denominator_field: ad_requests
+
+  - metric_id: ad_show_rate
+    display_name: 广告展示率
+    aliases: ["ad_show_rate", "展示率", "广告展示率"]
+    metric_type: ratio
+    direction: higher_is_better
+    unit: ratio
+    numerator_field: impressions
+    denominator_field: filled_requests
+
+  - metric_id: session_duration_sec
+    display_name: 单日人均在线时长
+    aliases: ["session_duration_sec", "在线时长", "人均时长", "游戏时长"]
+    metric_type: mean
+    direction: higher_is_better
+    unit: sec
+    default_guardrail_kind: soft
+
+  - metric_id: crash_rate
+    display_name: 崩溃率 (Crash Rate)
+    aliases: ["crash_rate", "崩溃率", "闪退率", "crash"]
+    metric_type: proportion
+    direction: lower_is_better
+    unit: ratio
+    default_guardrail_kind: hard
+
+  - metric_id: anr_rate
+    display_name: 无响应率 (ANR Rate)
+    aliases: ["anr_rate", "anr", "卡死率", "无响应率"]
+    metric_type: proportion
+    direction: lower_is_better
+    unit: ratio
+    default_guardrail_kind: hard

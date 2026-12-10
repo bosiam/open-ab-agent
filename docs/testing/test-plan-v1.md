@@ -108,3 +108,4 @@ IAA 游戏（休闲、超休闲、中度混合变现）是 A/B 测试最复杂�
 - **状态机结构覆盖**：四大 FSM 所有状态节点 `100%`、所有转移边 `100%`、所有错误码/问题码 `100%`。
 - **静默降级零容忍**：所有 Hard Missing 用例均须断言**未触发任何下游计算函数（Call Count = 0）**且返回非空 `MissingDataFeedback`。
 - **数值精度回归**：L1 Golden Oracle 误差阈值 `rel_tol = 1e-6`（解析公式）/ `seed=42` 精确快照（重采样方法）。
+- **设计变更优先同步测试（Design-Change → Test-First Sync）**：凡设计文档发生节点拆分/增删、门禁规则、状态流转或数据契约变更，必须当次优先评估并同步更新 `docs/specs/`、`docs/testing/test-cases-iaa-v1.md` 及对应自动化测试，严禁设计文档变更而测试规格滞后。

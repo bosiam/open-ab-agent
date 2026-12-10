@@ -1,59 +1,62 @@
 # open-ab-agent
 
-`open-ab-agent` 是一个面向 A/B 测试场景的智能体项目，专注于 **A/B 实验设计** 与 **实验诊断**，旨在帮助产品、算法与数据团队更高效、科学地制定实验方案、排查实验异常并做出可靠决策。
+<p><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"/> <img src="https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C" alt="LangGraph"/> <img src="https://img.shields.io/badge/Stats-SciPy%20%2F%20Statsmodels-013243" alt="SciPy & Statsmodels"/> <img src="https://img.shields.io/badge/Tests-17%20M1%20Passing-2EA44F" alt="M1 Tests Passing"/></p>
 
-## 核心能力
+`open-ab-agent` 是一个面向 A/B 测试场景的**确定性优先（Deterministic-First）智能体**，专注于**实验可行性估算与选层配比、草稿上线前体检、统计学确定性计算与实验问题分层诊断**。
 
-### 1. A/B 实验设计（Experiment Design）
+项目以 **LLM 负责受限抽取与表达 + 确定性状态机（FSM）与纯 Python 统计内核负责决策与计算** 为核心原则，避免通用 ReAct/RAG Agent 在实验决策中常见的数值幻觉、路径飘忽与口径漂移。
 
-- **实验假设与指标体系构建**：围绕业务目标明确实验假设，梳理核心指标、辅助指标与护栏指标（Guardrail Metrics），界定实验成功标准。
-- **样本量与周期估算**：结合基线指标表现、最小可检测效应（MDE）、显著性水平与统计功效（Power），估算所需样本量、分流比例及合理观测周期。
-- **分流与实验结构建议**：提供分流单元选择、分层正交/互斥策略、受众圈选与灰度放量建议，降低实验间相互干扰。
-- **方案风险前置评审**：在实验上线前识别常见设计隐患（如样本量不足、指标口径模糊、多重检验风险、周期未覆盖完整业务波动等），输出优化建议。
+---
 
-### 2. A/B 实验诊断（Experiment Diagnostics）
+## 为什么需要 `open-ab-agent`（对比传统非 Agent 流程）
 
-- **实验健康度与数据质量检查**：诊断样本比例不匹配（SRM）、A/A 检验异常、曝光或埋点缺失、流量污染与分流偏差等问题。
-- **统计有效性与偏差识别**：识别早停（Peeking）、新奇效应（Novelty Effect）、离群值扰动、网络效应及护栏指标劣化等影响结论可信度的因素。
-- **多维下钻与波动归因**：结合人群、版本、渠道、地域等维度进行异质性分析，定位指标异常波动的根因。
-- **结构化诊断结论与建议**：整合分析证据，输出清晰的诊断报告与后续动作建议（继续观察、调整配置、排查数据或终止回滚）。
+| 实验环节 | 传统非 Agent 流程（手工算账 + 静态平台看板） | `open-ab-agent` 确定性智能体解法 |
+| :--- | :--- | :--- |
+| **实验排期与选层配比** | 人工写 SQL 查近 14 天方差与触发率、翻样本量计算器、在平台逐层核对剩余流量与冲突实验，耗时且易漏 | 自动拉取历史基线、触发率、全量层占用与历史高敏受众复盘，直接产出「互斥/正交选层 + 流量梯度 + 多组 $\sqrt{K}:1$ 最优配比」与建单提案 |
+| **上线前配置排雷** | 依赖资深分析师人肉评审，容易漏掉旧桶未换 Salt、曝光级比率指标误配均值检验、Holdout 错放单层等隐蔽坑 | 绑定平台草稿一键执行 12 项确定性硬伤体检，上线前拦截高代价配置错误 |
+| **统计计算与缺数处理** | 静态脚本遇缺字段直接报错，或被人用近似公式硬算（如 eCPM 误用普通 Z 检验）；多轮补数需反复重跑 | **先独立派生再强制门禁（Derive-Before-Gate）**：可从 `std`/明细无损推导的自动补全，真缺项通过 LangGraph `interrupt()` 挂起并在补数后原节点恢复；按指标与分布精确路由公式 |
+| **实验诊断与归因** | 平台看板只给大盘 P 值：灰度放量易报假 SRM、硬/软护栏混在一起、指标下跌后仍需人工逐维切片排查 | 按因果层级自动执行分段放量 SRM、平台报表复算对账、硬护栏一票否决、触发稀释与多维切片归因，输出唯一可审计终态 |
+| **可信度与平台操作闭环** | 静态报表无可执行闭环；若直接用通用聊天机器人总结，又存在数值幻觉与误操作线上流量风险 | **核心零 LLM + 数值防篡改防火墙 + `ActionProposal`**：10 次运行 bit-level 一致，出口篡改数值或结论自动回退纯模板；核心默认只读，写操作经人工确认后由 `open-ab-platform` Skill 执行 |
 
-### 3. 统计学计算（Statistical Computation）
+更深入的工程权衡（如禁用 ReAct、独立派生避开 `interrupt()` 重放、拒用 RAG 替代确定性规则）详见 [关键架构决策记录（ADR）](./docs/design/architecture-decisions.md)。
 
-- **用户自定义计算范围**：支持由用户按需指定计算项，包括 P 值（Z 检验 / Welch's t 检验 / Delta Method / 非参数检验）、置信区间（CI）、绝对/相对提升（Lift）、样本量与统计功效（Power）、SRM 卡方检验、CUPED 方差缩减、多重检验校正（Bonferroni / BH-FDR）、分位数检验及序贯检验等。
-- **统一数据输入与确定性内核**：直接消费手动上传或外部实验平台接入的指标统计量/明细数据，按指标类型自动匹配检验方法并输出结构化计算结果与元数据。
+---
 
-## 信息输入与接入方式
+## 1 分钟本地运行（Quickstart）
 
-`open-ab-agent` 支持灵活的数据与上下文输入方式，既适合单次离线分析，也支持与企业现有实验体系深度集成：
+> 说明：以下 Quickstart 与单测以离线确定性模式运行（直接注入结构化上下文），用于验证核心状态机、派生门禁、统计计算与数值防篡改防火墙；生产自由文本交互接入 OpenAI-compatible LLM 完成槽位抽取与报告润色。
 
-- **手动上传**：支持用户直接手动上传实验相关的各类信息，包括实验背景与方案文档、指标定义与历史基线数据、分流配置、实验结果报表及明细/聚合数据文件等，无需对接外部系统即可快速开展实验设计、诊断与统计计算。
-- **开放接入外部实验平台**：支持通过开放接入的方式，将外部 A/B 实验平台（如 [open-ab-platform](https://github.com/bosiam/open-ab-platform)、自建实验平台或第三方实验平台）中的全量实验信息与数据（实验元数据、配置与分流信息、指标口径、实验报表及监控指标等）统一接入，实现自动化上下文获取与持续诊断。
+```bash
+# 1. 安装依赖（推荐使用 uv；Windows + WSL2 建议在 WSL 原生目录使用独立 .venv-wsl）
+uv sync --extra dev
 
-## 核心架构设计
+# 2. 运行 M1 全部 17 条自动化测试（统计基准、派生门禁、断点恢复、防篡改、召回与架构守卫）
+uv run pytest -v tests/m1
 
-为保证实验决策的严谨性、可复现性与零幻觉，`open-ab-agent` 采用 **LLM 负责抽取与表达 + 确定性状态机（FSM）负责决策与流转** 的架构，由四大确定性状态机协同组成，并在各关键节点强制内置**缺失信息/数据反馈门禁（Mandatory Data Gate）**：
+# 3. 运行一键端到端演示脚本（缺 cov_xy 挂起恢复 / SRM 自动短路 / LLM 篡改拦截回退）
+uv run python examples/demo_m1_walkthrough.py
+```
 
-- **意图识别状态机（Intent Recognition FSM）**：穷举所有用户输入形态、多意图串行/冲突处理、生命周期隐式推断与断点恢复机制。
-- **实验设计状态机（Experiment Design FSM）**：覆盖新建/样本量估算/方案评审路径、拓扑与分流单元选型（A/B、A/B/n、多因素、聚类/Switchback）、指标体系校验与上线前风险评审。
-- **统计学计算状态机（Statistical Computation FSM）**：按「计算范围 → 实验拓扑 → 指标类型 → 数据门禁 → 样本量与分布特征 → 精确公式路由」流转，完整覆盖转化/均值/比率/分位数指标的大/小样本公式切换、多重对比（Dunnett / Games-Howell / Holm-Bonferroni / BH-FDR）、多因素交互（ANOVA / Logistic / 简单效应）、CUPED 与序贯检验（mSPRT / O'Brien-Fleming）。
-- **问题诊断状态机（Experiment Diagnostics FSM）**：按因果层级逐层排查并支持短路/全量双模式，覆盖 SRM 根因细分树、统计有效性、时间趋势、核心×护栏指标矩阵及多维切片归因。
+实跑终端录屏（`examples/demo_m1_walkthrough.py` 离线确定性模式真实输出）：
 
-详细设计文档：
-- [核心状态机总体设计方案（v1.2）](./docs/design/fsm-design-v1.md)
-  - [01 - 意图识别状态机详细设计](./docs/design/01-intent-fsm.md)
-  - [02 - 实验设计状态机详细设计](./docs/design/02-design-fsm.md)
-  - [03 - 统计学计算状态机详细设计](./docs/design/03-stat-calc-fsm.md)
-  - [04 - 问题诊断状态机详细设计](./docs/design/04-diagnostics-fsm.md)
-  - [业界论文与最佳实践 Review 报告](./docs/design/review-v1-industry-benchmark.md)
-  - [技术架构与工程实现方案（v1.2）](./docs/design/technical-architecture-v1.md)
-- 自动化测试方案与用例（IAA 游戏场景）：
-  - [自动化测试方案（v1.2）](./docs/testing/test-plan-v1.md)
-  - [IAA 游戏场景自动化测试用例集（70 条）](./docs/testing/test-cases-iaa-v1.md)
+![M1 端到端实跑演示：缺数挂起恢复 / SRM 短路 / 防篡改回退](./docs/assets/demos/demo_m1_terminal_walkthrough.gif)
+
+---
+
+## 核心能力与当前交付进度
+
+| 能力模块 | 当前状态 | 核心覆盖内容 |
+| :--- | :--- | :--- |
+| **M1 最小垂直切片（主链路可运行）** | **已实现并通过 17 条测试** | 强类型契约 + IAA 指标字典（`iaa_game.yaml`）；转化/均值/比率/SRM 统计核（对齐 `SciPy/Statsmodels` `< 1e-6`）；独立派生 + 强制门禁；LangGraph 7 节点主图与 `interrupt()` 断点恢复；`standalone_query` / `canonical_query` + 轻量召回；数值防篡改防火墙与 AST 边界守卫 |
+| **M2 进阶统计与全量诊断规则** | 规格已定稿（待迭代） | 灰度放量分段 SRM 与阶段分层汇总、CUPED（含比率线性化）、多重检验校正、多因素交互、序贯（GST/mSPRT）、聚类/Switchback、多维切片归因、长期 Holdout 与反转桶闭环 |
+| **M3 数据接入与平台开放集成** | 规格已定稿（待迭代） | 手动上传 CSV/Excel（Polars + 脏列名确认）、`open-ab-platform` 只读 SPI + 全量层占用选层配比、图表 IR、`MCP Server` 与操作 Skill 衔接 |
+| **M4 LLM 接入与服务化** | 规格已定稿（待迭代） | OpenAI-compatible 结构化抽取 + L5 0% 幻觉率离线评测集、FastAPI（SSE + `to_thread`）、Typer CLI |
+
+---
 
 ## 典型验收 Case 流转演示（IAA 游戏场景）
 
-> 说明：以下动图为基于验收规格制作的**确定性状态机流转可视化演示**，对应 [IAA 自动化测试用例集（70 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性验收路径（代码与自动化测试落地后将同步补充实跑录屏）。
+> 说明：以下动图对应 [IAA 自动化测试用例集（71 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性确定性状态机流转路径。
 
 ### 1. 比率指标缺数强制门禁 → 断点恢复 → Delta Method 精确计算（`TC-E2E-01` / `TC-STAT-09`）
 
@@ -67,10 +70,25 @@
 
 ![Case 3: 外部平台报表对账与 A/A 校验](./docs/assets/demos/demo_03_platform_reconcile_aa.gif)
 
+---
+
+## 设计与测试文档导航
+
+- **架构与决策**
+  - [关键架构决策记录（ADR）](./docs/design/architecture-decisions.md)
+  - [技术架构与工程实现方案](./docs/design/technical-architecture-v1.md)（洋葱内核 + 六边形 SPI、三层记忆、轻量指标语义、`ActionProposal` 写边界）
+  - [业界论文与最佳实践 Review 报告](./docs/design/review-v1-industry-benchmark.md)
+- **核心状态机规格（纯中文流程图 + 逐节点契约表）**
+  - [核心状态机总体设计方案](./docs/design/fsm-design-v1.md)
+  - [01 - 意图识别状态机](./docs/design/01-intent-fsm.md)
+  - [02 - 查数估算、选层配比与草稿体检状态机](./docs/design/02-design-fsm.md)
+  - [03 - 统计学计算状态机](./docs/design/03-stat-calc-fsm.md)
+  - [04 - 问题诊断状态机](./docs/design/04-diagnostics-fsm.md)
+- **工程 Spec 与自动化测试**
+  - [M1 最小垂直切片工程规范（Spec-First）](./docs/specs/m1-vertical-slice-spec.md)
+  - [自动化测试方案（L1–L5 分层门禁）](./docs/testing/test-plan-v1.md)
+  - [IAA 游戏场景自动化测试用例集（71 条）](./docs/testing/test-cases-iaa-v1.md)
+
 ## 生态关联
 
-- [open-ab-platform](https://github.com/bosiam/open-ab-platform)：配套的开源 A/B 实验平台项目，可与 `open-ab-agent` 协同打造覆盖实验管理、智能设计与自动诊断的完整 A/B 测试工作流。
-
-## 项目状态
-
-本项目目前处于早期初始化与规划阶段，核心能力与模块正在陆续建设中。欢迎提出想法、反馈需求或参与共建。
+- [open-ab-platform](https://github.com/bosiam/open-ab-platform)：配套的开源 A/B 实验平台项目，通过标准化只读 SPI 与 `ActionProposal` + Skill 协同覆盖实验管理、选层排期、上线前体检与自动诊断。

@@ -1,0 +1,25 @@
+# Virtual environments
+.venv/
+.venv-wsl/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+dist/
+build/
+
+# Local databases & secrets
+*.db
+*.sqlite
+*.sqlite3
+.env
+.env.*
+
+# IDE
+.vscode/
+.idea/
