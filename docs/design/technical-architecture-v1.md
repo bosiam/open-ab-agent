@@ -20,7 +20,7 @@ flowchart TB
     subgraph Ports["标准化能力端口 (SPI / Ports)"]
         P1["ExperimentMetaProvider<br/>实验元数据 / 分流 / 放量 / 重叠层"]
         P2["MetricCatalogProvider<br/>指标字典 / MVE / 护栏 / 历史基线"]
-        P3["ExperimentDataProvider<br/>汇总统计 / 分天趋势 / 切片 / 明细"]
+        P3["ExperimentDataProvider<br/>充分统计量 / 分天趋势 / 切片汇总"]
         P4["VisualizationPublisher<br/>确定性 ChartSpec IR 发布端口"]
         P5["ExperimentActionPort (可选/默认关闭)<br/>ActionProposal 写操作端口"]
     end
@@ -36,19 +36,35 @@ flowchart TB
         C4["viz/chart_spec.py<br/>平台中立的确定性 ChartSpec IR"]
     end
 
-    subgraph Adapters_Out["可视化、交互与操作输出适配器 (Pluggable Outbound Adapters)"]
-        O1["OpenABPlatformChartAdapter<br/>发布至 open-ab-platform 图表模块"]
-        O2["BIChartAdapter<br/>发布至外部 BI 看板"]
-        O3["DataAgentChartAdapter<br/>委托 Data Agent 渲染发布"]
-        O4["InlineChartAdapter<br/>ECharts / Vega-Lite JSON 直出"]
-        O5["MCP Server / FastAPI / CLI"]
-        O6["Agent + Platform Skill / ActionAdapter<br/>人工确认后操作 open-ab-platform 实验"]
+    subgraph Adapters_Out["输出与平台协同适配器 (Outbound Adapters)"]
+        O1["OpenABPlatformChartAdapter<br/>收敛至 open-ab-platform 实验报告前端"]
+        O2["InlineChartAdapter<br/>对话内联 ECharts / Vega-Lite JSON"]
+        O3["MCP Server / FastAPI / CLI"]
+        O4["ActionProposal -> open-ab-platform<br/>交由平台实验管理前后端人工确认执行"]
     end
 
     Adapters_In --> Ports --> Runtime --> Core
-    Core --> P4 --> Adapters_Out
-    Core -.->|ActionProposal| P5 -.-> O6
+    Core --> P4 --> O1
+    Core --> P4 --> O2
+    Core -.->|ActionProposal| P5 -.-> O4
 ```
+
+### 1.1 系统边界与三不原则（Scope & Non-Goals）
+
+> **一句话定位**：`open-ab-agent` 是**A/B 实验统计推断、问题诊断与决策编排引擎**，与配套的 `open-ab-platform` 职责彻底正交。
+
+- **`open-ab-platform` 内部职责**：
+  1. **实验管理前后端**：实验 CRUD（建单、调流、推全、回滚、关桶、A/B 指标配置）及权限审批流；
+  2. **实验报告前后台**：实验报告看板与图表展示（收敛在平台内部）及 L2 充分统计量聚合取数；
+  3. **实验分流引擎**：Domain / Layer / Salt 分流管理与瘦曝光日志。
+- **`open-ab-agent` 边界之内（核心职责）**：
+  - 消费标准化充分统计量契约（及用户离线手动上传的小规模文件）→ 独立派生与强制缺数门禁（断点恢复）→ 确定性统计计算与公式路由 → 分层问题诊断、选层配比与草稿体检 → 输出数值防篡改报告、`ChartSpec` 与 `ActionProposal`。
+
+| 明确不做（Non-Goals / 归属外部） | 归属方 | 与本项目的唯一交接契约 |
+| :--- | :--- | :--- |
+| **1. 不做在线明细指标查询、数仓 ETL 与 NL2SQL** | 企业数仓 / `open-ab-platform` 实验报告后台 / Data Agent | 在线 SPI 仅交付**充分统计量、分天序列与切片汇总** *(本地手动上传小规模 CSV/Excel 仅作离线分析便利入口)* |
+| **2. 不做企业级基础指标创建与口径管理（L1）** | 企业指标中台 | Agent 只读引用标准指标 ID 与口径；A/B 域仅维护统计分布类型（L2 Overlay）与实验护栏角色（L3） |
+| **3. 不直接执行线上实验操作与外部看板托管** | `open-ab-platform`（实验管理前后端 & 实验报告前后台） | 核心永远只读：实验变更仅产出 `ActionProposal` 交由平台实验管理经人工确认执行；图表仅产出 `ChartSpec` 收敛至平台实验报告前端或对话内联渲染 |
 
 ### 核心设计决策说明
 
@@ -129,7 +145,7 @@ open-ab-agent/
 │       │   ├── open_ab_platform/             # v1 默认参考实现：对接 bosiam/open-ab-platform
 │       │   ├── metric_system/                # LocalYamlMetricCatalogAdapter（默认兜底）+ 独立指标系统适配器模板
 │       │   ├── data_agent/                   # 上游 Data Agent 适配器（HTTP / MCP Client）
-│       │   └── viz/                          # OpenABPlatformChart / BIChart / DataAgentChart / Inline
+│       │   └── viz/                          # OpenABPlatformChart（平台报告前端）/ Inline（对话内联）
 │       ├── domain_packs/                     # 可插拔业务域配置包（静态 YAML，不写死在 FSM 中）
 │       │   └── iaa_game.yaml                 # v1 内置 IAA 游戏指标语义字典、默认护栏与排查模板
 │       ├── llm/                              # 受限 LLM 幻觉隔离防火墙
@@ -164,11 +180,30 @@ class MetricCatalogProvider(Protocol):
     async def get_historical_baseline(self, metric_name: str, lookback_days: int = 14, ctx: UpstreamContext | None = None) -> BaselineStats | None: ...
 
 class ExperimentDataProvider(Protocol):
-    """可对接：open-ab-platform 数据模块 / Data Agent / 手动上传解析器"""
-    async def get_aggregated_metrics(self, experiment_id: str, triggered: bool = False, ctx: UpstreamContext | None = None) -> RuntimeMetricData: ...
-    async def get_time_series(self, experiment_id: str, ctx: UpstreamContext | None = None) -> list[DailyMetricPoint] | None: ...
-    async def get_segments(self, experiment_id: str, dims: list[str] | None = None, ctx: UpstreamContext | None = None) -> list[SegmentPoint] | None: ...
-    async def get_row_level_stream(self, experiment_id: str, columns: list[str], ctx: UpstreamContext | None = None) -> LazyFrame | None: ...
+    """可对接：open-ab-platform 数据模块 / Data Agent / 手动上传解析器；在线仅交付充分统计量与聚合切片，支持时间窗与维度过滤下推"""
+    async def get_aggregated_metrics(
+        self,
+        experiment_id: str,
+        triggered: bool = False,
+        date_range: tuple[str, str] | None = None,
+        filters: dict[str, object] | None = None,
+        ctx: UpstreamContext | None = None,
+    ) -> RuntimeMetricData: ...
+    async def get_time_series(
+        self,
+        experiment_id: str,
+        date_range: tuple[str, str] | None = None,
+        filters: dict[str, object] | None = None,
+        ctx: UpstreamContext | None = None,
+    ) -> list[DailyMetricPoint] | None: ...
+    async def get_segments(
+        self,
+        experiment_id: str,
+        dims: list[str] | None = None,
+        date_range: tuple[str, str] | None = None,
+        filters: dict[str, object] | None = None,
+        ctx: UpstreamContext | None = None,
+    ) -> list[SegmentPoint] | None: ...
 
 class VisualizationPublisher(Protocol):
     """核心内核只产出 ChartSpec IR，由适配器决定发布到 AB 平台 / BI 看板 / Data Agent / 前端内联"""
@@ -181,9 +216,9 @@ class ExperimentActionPort(Protocol):
 ```
 
 - **与 `open-ab-platform` 的边界（`open-ab-spec` v1）**：
-  - `open-ab-platform` 负责：分流引擎、Domain/Layer/Salt 流量管理、实验 CRUD、埋点与指标数仓计算、平台内嵌报表与看板；
-  - `open-ab-agent` 负责：实验设计智能评审、确定性统计学计算与公式路由、分层问题诊断归因、多轮缺数交互与报告生成；
-  - 两者通过中立版本化的 `open-ab-spec`（OpenAPI 3.1 + MCP）解耦通信，任何实现该契约的外部平台或 Data Agent 均可无缝替换。
+  - `open-ab-platform` 负责：**实验分流引擎**（Domain/Layer/Salt 流量管理与瘦曝光日志）、**实验管理前后端**（实验建单/调流/推全/回滚/关桶及权限审批）、**实验报告前后台**（L2 充分统计量聚合取数与平台内嵌报告看板展示）；
+  - `open-ab-agent` 负责：可行性估算与选层配比、草稿上线前体检、确定性统计学计算与公式路由、分层问题诊断归因、多轮缺数门禁、数值防篡改报告与 `ActionProposal` 产出；
+  - 两者通过中立版本化的 `open-ab-spec`（OpenAPI 3.1 + MCP）解耦通信。
 
 ### 4.2 多轮会话记忆存储设计（`memory/`）
 
@@ -207,7 +242,7 @@ LangGraph 的 Checkpointer 仅解决“单次图执行的断点快照”，而�
 - `srm_distribution`：各组/各放量阶段预期配比 vs 实际流量柱状对比图；
 - `factorial_interaction`：2×2 多因素交互折线图（直观呈现交叉交互效应）。
 
-每个 `ChartSpec` 交由注入的 `VisualizationPublisher` 输出为 `open-ab-platform` 图表组件、BI 看板链接、Data Agent 图表任务或内联 ECharts/Vega-Lite JSON。
+每个 `ChartSpec` 收敛交由 `open-ab-platform` 实验报告前端渲染，或在独立对话场景下输出内联 ECharts/Vega-Lite JSON。
 
 ### 4.4 脏数据语义映射确认门禁（`S2b_SCHEMA_CONFIRM`）
 
@@ -231,9 +266,21 @@ LangGraph 的 Checkpointer 仅解决“单次图执行的断点快照”，而�
 - **不自建多租户 RBAC**：权限控制归属上游实验平台、指标系统或企业网关；Agent 仅通过可选的 `UpstreamContext`（如 `workspace_id / auth_token`）向外部 SPI 透传身份凭据，本地会话仅按 `thread_id` 隔离，审计依靠 `trace_id + route_trace` 日志即可。
 - **隐私脱敏与输入安全**：`ROW_LEVEL` 明细中的 `user_id / device_id` 进内存时做单向加盐 SHA-256 脱敏，严禁明文 PII 进入日志或 LLM 上下文；严禁任何 `eval/exec` 动态执行表达式。
 
-### 4.8 轻量指标语义契约、业务域包（Domain Pack）与知识库边界
+### 4.8 轻量指标语义契约、三层指标与数据加工边界及知识库边界
 
-为避免过度设计并严守“确定性优先 + 上游收口数据”的架构红线，系统**不自建重型 BI 语义层**（物理表建模、Join 路径与 NL2SQL 职责归属上游实验平台或 Data Agent），且**严禁将统计公式路由、门禁阈值或诊断规则（`DR01–DR12`、`E001–E505`、`AA01–AA06`）放入向量库靠 RAG 概率召回**。在此边界下，仅引入三项最小必要的轻量设计：
+为避免过度设计并严守“确定性优先 + 上游收口数据”的架构红线，系统**不自建重型 BI 语义层**（物理表建模、Join 路径与 NL2SQL 职责归属上游实验平台或 Data Agent），且**严禁将统计公式路由、门禁阈值或诊断规则（`DR01–DR12`、`E001–E505`、`AA01–AA06`）放入向量库靠 RAG 概率召回**。
+
+#### 4.8.1 大数据指标域 vs A/B 统计域：指标语义与数据加工三层正交边界
+
+从统计计算本质出发，大数据/BI 指标关注「聚合后的点估计」，而 A/B 实验关注「以分流单元为中心的抽样分布与方差估计」（大数据里的计数/求和型指标进入 A/B 域前必须按分流单元归一化为均值或比率，不可直接比较绝对总数）。指标归属与数据加工边界严格一一对应：
+
+| 层级 | 归属方 | 指标语义职责 | 对应数据加工职责 | 禁区（严禁越界） |
+| :--- | :--- | :--- | :--- | :--- |
+| **L1：基础指标与底表层** | **企业大数据数仓 / 指标中台** | 唯一指标 ID、业务口径、底表/SQL、维度、单位与全局血缘（SSOT） | 维护企业现成的 DWD 业务事件明细表、用户维表与大盘指标表（保留原子可加量，**不提前算方差，也不为 A/B 复制数据建大宽表**） | `open-ab-agent` 严禁新建企业基础指标、修改口径或执行数仓建表 DDL |
+| **L2：分流单元对齐与两阶段聚合层** | **实验平台（`open-ab-platform`）/ OLAP 引擎 / 上游 Data Agent** *(统计属性优先透传指标中台，缺失时由 A/B 域 Overlay 补全)* | 统计分布类型（`proportion/mean/ratio/quantile`）、分子/分母字段映射、滞后成熟窗口 $W$、截尾/CUPED 协变量绑定 | 仅维护极瘦的实验曝光表（`ab_exposure`），采用**80/20 冷热分层两阶段聚合**：高频核心指标与常用维度 T+1 缓存；临时任意时间段/任意维度下钻由 OLAP 实时 Join 瘦曝光表与现有 L1 DWD 表执行两阶段聚合（Stage 1 按过滤条件 `LEFT JOIN` 并 `GROUP BY group_id, unit_id` 吸收跨天相关性、将计数/求和归一化为单元级数值；Stage 2 按 `group_id` 输出每组 1 行充分统计量 `n/mean/var/cov_xy`）。*(单日活跃指标以按天曝光表作左表，累计留存/LTV 以累计入组表作左表)* | 严禁复制全量业务日志拍 A/B 大宽表；不把数 GB 原始日志拖入 Agent 内存 |
+| **L3：实验决策与轻计算层** | **`open-ab-agent`** | 指标在具体实验中的角色（核心/辅助/硬护栏/软护栏）、非劣效边界 $\delta_{\text{NI}}$、业务最小可行效应 `MVE`、多指标决策规则 | 消费 L2 充分统计量（或轻量手动上传明细），执行无损等价派生（`std→var`、`p+n→x`）、精确公式路由、分层诊断与终态决策 | 严禁承担重型 ETL；缺充分统计量时由强制门禁反推上游 L2 补齐 |
+
+在此边界下，仅引入三项最小必要的轻量设计：
 
 1. **轻量指标语义契约（`schemas/semantics.py` + `MetricCatalogProvider`）**：
    - 将现有 `MetricCatalogProvider` SPI 的 `MetricSpec` 契约结构化，并提供默认本地声明式实现 `LocalYamlMetricCatalogAdapter`（无外部指标中台时开箱即用；接入外部指标中台或 `open-ab-platform` 时优先由外部覆盖）。
@@ -268,13 +315,15 @@ LangGraph 的 Checkpointer 仅解决“单次图执行的断点快照”，而�
 为打通“设计 → 建草稿”与“诊断 → 暂停/回滚/调流/推全/关桶”的闭环，同时保持 `open-ab-agent` 核心默认只读、零生产写风险，系统通过 **契约先行 + 执行外置** 预留操作 `open-ab-platform` 的通道：
 
 1. **标准化动作提案契约（`schemas/action.py`）**：
-   - 仅在明确终态产出可选、机器可读的 `ActionProposal`：
+   - 仅在明确终态或合法 A/B 域资源操作请求下产出可选、机器可读的 `ActionProposal`：
      - `F_FEASIBILITY_READY` → `CREATE_EXPERIMENT_DRAFT`（`risk_level: LOW`）
+     - A/B 域 L2/L3 指标绑定（基于已有企业基础指标 ID 补充统计类型或护栏配置）→ `BIND_AB_METRIC_PROFILE`（`risk_level: LOW`，严禁触碰 L1 企业底表与口径）
      - `F_ROLLBACK_IMMEDIATELY` → `PAUSE_OR_ROLLBACK`（`risk_level: HIGH`）
      - `F_SHIP_RECOMMENDED` → `SHIP_OR_RAMP_TRAFFIC`（`risk_level: HIGH`）
      - `F_REVERSE_CONFIRMED_CLOSE_BUCKET` → `CLOSE_REVERSE_BUCKET`（`risk_level: HIGH`）
      - `F_HOLDOUT_VALIDATED_REFRESH` → `REFRESH_HOLDOUT_BASELINE`（`risk_level: HIGH`）
-   - 契约字段：`action_type`、`experiment_id`、`payload_diff`、`risk_level (LOW | HIGH)`、`requires_human_confirm: true`、`idempotency_key`、`rationale_summary`。
+   - **未经诊断直连高危操作保护**：若用户跳过诊断直接要求推全/调流/停止线上实验，严禁静默执行；须在 `ActionProposal (risk_level=HIGH, requires_human_confirm=True)` 中附带「未经统计诊断校验警告」并建议先跑快速健康检查。
+   - 契约字段：`action_type`、`experiment_id`、`payload_diff`、`risk_level (LOW | HIGH)`、`requires_human_confirm: true`、`idempotency_key`、`rationale_summary`、`warnings`。
 2. **双执行通道（读写严格隔离）**：
    - **通道 A（推荐，宿主 `Agent + Skill` 编排态）**：`open-ab-agent` 保持 100% 纯只读（作为 MCP Server / Skill 提供确定性设计、计算与诊断）；宿主 Agent 加载配套的 `open-ab-platform` 操作 Skill（封装平台 API/CLI 调用与人工确认 SOP），直接消费 `ActionProposal` 并在宿主侧完成确认与平台操作。
    - **通道 B（可选，独立服务直连态）**：若需 `open-ab-agent` 自身直连平台执行操作，可通过可选 SPI `ExperimentActionPort` 挂载平台写适配器，并在执行前强制经过 LangGraph `interrupt()` 展示 `ActionDiffPreview` 供人工确认。

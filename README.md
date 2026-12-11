@@ -22,6 +22,12 @@
 
 ---
 
+## 总体架构
+
+![open-ab-agent 总体分层架构](./docs/assets/architecture_overview.svg)
+
+---
+
 ## 1 分钟本地运行（Quickstart）
 
 > 说明：以下 Quickstart 与单测以离线确定性模式运行（直接注入结构化上下文），用于验证核心状态机、派生门禁、统计计算与数值防篡改防火墙；生产自由文本交互接入 OpenAI-compatible LLM 完成槽位抽取与报告润色。
@@ -56,7 +62,7 @@ uv run python examples/demo_m1_walkthrough.py
 
 ## 典型验收 Case 流转演示（IAA 游戏场景）
 
-> 说明：以下动图对应 [IAA 自动化测试用例集（71 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性确定性状态机流转路径。
+> 说明：以下动图对应 [IAA 自动化测试用例集（74 条）](./docs/testing/test-cases-iaa-v1.md) 中的代表性确定性状态机流转路径。
 
 ### 1. 比率指标缺数强制门禁 → 断点恢复 → Delta Method 精确计算（`TC-E2E-01` / `TC-STAT-09`）
 
@@ -87,7 +93,7 @@ uv run python examples/demo_m1_walkthrough.py
 - **工程 Spec 与自动化测试**
   - [M1 最小垂直切片工程规范（Spec-First）](./docs/specs/m1-vertical-slice-spec.md)
   - [自动化测试方案（L1–L5 分层门禁）](./docs/testing/test-plan-v1.md)
-  - [IAA 游戏场景自动化测试用例集（71 条）](./docs/testing/test-cases-iaa-v1.md)
+  - [IAA 游戏场景自动化测试用例集（74 条）](./docs/testing/test-cases-iaa-v1.md)
 
 ## 生态关联
 
