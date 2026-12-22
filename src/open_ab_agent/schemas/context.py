@@ -22,6 +22,7 @@ class MetricType(StrEnum):
 class FieldSource(StrEnum):
     USER_PROVIDED = "USER_PROVIDED"
     DERIVED_FROM_DATA = "DERIVED_FROM_DATA"
+    DERIVED_APPROX = "DERIVED_APPROX"
     CATALOG_DEFAULT = "CATALOG_DEFAULT"
 
 
@@ -52,6 +53,7 @@ class MetricData(BaseModel):
     """Container for one metric across experiment arms."""
 
     metric_type: MetricType | None = None
+    direction: str | None = None
     cohort_window_days: int | None = None
     censoring_handled: bool | None = None
     cells: dict[str, MetricCell] = Field(default_factory=dict)
@@ -68,6 +70,7 @@ class DesignSpec(BaseModel):
     """Experiment design metadata."""
 
     primary_metrics: list[str] = Field(default_factory=list)
+    compare_arm: str | None = None
     expected_ratio: dict[str, float] | None = None
     alpha: float = 0.05
     power: float = 0.80

@@ -7,7 +7,19 @@ import hashlib
 from open_ab_agent.schemas.config import GlobalThresholds
 from open_ab_agent.schemas.context import ExperimentContext
 from open_ab_agent.schemas.diagnostic import ActionProposal, DiagnosticReport
+from open_ab_agent.schemas.semantics import load_domain_pack
 from open_ab_agent.schemas.stat_result import SRMResult, StatComputationResult
+
+
+def _resolve_metric_direction(ctx: ExperimentContext, metric_name: str) -> str:
+    mdata = ctx.runtime_data.metrics.get(metric_name)
+    if mdata is not None and mdata.direction:
+        return mdata.direction
+    pack = load_domain_pack("iaa_game")
+    for spec in pack.metrics:
+        if spec.metric_id == metric_name:
+            return spec.direction
+    return "higher_is_better"
 
 
 def run_minimal_diagnostics(
@@ -16,7 +28,7 @@ def run_minimal_diagnostics(
     srm_result: SRMResult | None,
     thresholds: GlobalThresholds | None = None,
 ) -> DiagnosticReport:
-    """Evaluate SRM short-circuit and primary metric significance into a unique terminal state."""
+    """Evaluate SRM short-circuit and direction-aware primary metric significance."""
     cfg = thresholds or GlobalThresholds()
     issue_codes: list[str] = []
 
@@ -33,7 +45,7 @@ def run_minimal_diagnostics(
             reliability="COMPROMISED",
         )
 
-    # 2. Primary metric evaluation
+    # 2. Primary metric evaluation (single alpha source of truth + direction awareness)
     primary_names = ctx.design_spec.primary_metrics or list(stat_results.keys())
     primary_results = [stat_results[m] for m in primary_names if m in stat_results]
     if not primary_results:
@@ -43,9 +55,15 @@ def run_minimal_diagnostics(
             summary="缺少可评估的核心指标统计结果。",
         )
 
-    alpha = ctx.design_spec.alpha or cfg.default_alpha
-    any_sig_neg = any(r.p_value < alpha and r.absolute_lift < 0 for r in primary_results)
-    any_sig_pos = any(r.p_value < alpha and r.absolute_lift > 0 for r in primary_results)
+    alpha = round(1.0 - ctx.stat_request.confidence_level, 12)
+    signed_effects: list[tuple[StatComputationResult, float]] = []
+    for r in primary_results:
+        direction = _resolve_metric_direction(ctx, r.metric_name)
+        sign = -1.0 if direction == "lower_is_better" else 1.0
+        signed_effects.append((r, r.absolute_lift * sign))
+
+    any_sig_neg = any(r.p_value < alpha and eff < 0 for r, eff in signed_effects)
+    any_sig_pos = any(r.p_value < alpha and eff > 0 for r, eff in signed_effects)
     exp_id = ctx.experiment_id or "unknown_exp"
     idem_seed = f"{exp_id}:{','.join(sorted(primary_names))}"
     idem_key = hashlib.sha256(idem_seed.encode("utf-8")).hexdigest()[:16]
@@ -71,7 +89,7 @@ def run_minimal_diagnostics(
         return DiagnosticReport(
             terminal_state="F_SHIP_RECOMMENDED",
             issue_codes=issue_codes,
-            summary="分流均匀性正常且核心指标显著正向提升，建议推全上线。",
+            summary="分流均匀性正常且核心指标显著正向改善，建议推全上线。",
             action_proposal=ActionProposal(
                 action_type="SHIP_OR_RAMP_TRAFFIC",
                 experiment_id=ctx.experiment_id,

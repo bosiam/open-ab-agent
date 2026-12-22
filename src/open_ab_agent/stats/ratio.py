@@ -9,6 +9,9 @@ from scipy import stats as scipy_stats
 from open_ab_agent.schemas.stat_result import StatComputationResult
 from open_ab_agent.stats.relative_ci import delta_relative_ci
 
+_VALID_ALTERNATIVES = {"two_sided", "greater", "less"}
+_NEG_VAR_EPS = 1e-12
+
 
 def delta_method_ratio_test(
     n_c: int,
@@ -28,6 +31,8 @@ def delta_method_ratio_test(
     metric_name: str = "ratio",
 ) -> StatComputationResult:
     """Delta Method two-sample Z-test for ratio metrics (e.g. eCPM, CTR, fill rate)."""
+    if alternative not in _VALID_ALTERNATIVES:
+        raise ValueError(f"Unsupported alternative: {alternative!r}")
     if n_c <= 0 or n_t <= 0:
         raise ValueError("Sample sizes must be positive")
     if abs(den_mean_c) < 1e-12 or abs(den_mean_t) < 1e-12:
@@ -44,6 +49,12 @@ def delta_method_ratio_test(
         num_var_t / n_t + (r_t**2) * den_var_t / n_t - 2.0 * r_t * cov_t / n_t
     ) / (den_mean_t**2)
 
+    if var_rc < -_NEG_VAR_EPS or var_rt < -_NEG_VAR_EPS:
+        raise ValueError(
+            f"Delta Method 算得负方差 (var_rc={var_rc:.6g}, var_rt={var_rt:.6g})，"
+            "请检查 cov_xy 量纲或分子分母统计量是否一致"
+        )
+
     var_rc = max(var_rc, 0.0)
     var_rt = max(var_rt, 0.0)
     se = math.sqrt(var_rc + var_rt)
@@ -57,14 +68,20 @@ def delta_method_ratio_test(
         z_stat = abs_lift / se
         if alternative == "greater":
             p_val = float(1.0 - scipy_stats.norm.cdf(z_stat))
+            z_crit = float(scipy_stats.norm.ppf(1.0 - alpha))
+            ci_abs = (abs_lift - z_crit * se, math.inf)
         elif alternative == "less":
             p_val = float(scipy_stats.norm.cdf(z_stat))
+            z_crit = float(scipy_stats.norm.ppf(1.0 - alpha))
+            ci_abs = (-math.inf, abs_lift + z_crit * se)
         else:
             p_val = float(2.0 * (1.0 - scipy_stats.norm.cdf(abs(z_stat))))
-        z_crit = float(scipy_stats.norm.ppf(1.0 - alpha / 2.0))
-        ci_abs = (abs_lift - z_crit * se, abs_lift + z_crit * se)
+            z_crit = float(scipy_stats.norm.ppf(1.0 - alpha / 2.0))
+            ci_abs = (abs_lift - z_crit * se, abs_lift + z_crit * se)
 
-    rel_lift, ci_rel = delta_relative_ci(r_c, var_rc, r_t, var_rt, alpha=alpha)
+    rel_lift, ci_rel = delta_relative_ci(
+        r_c, var_rc, r_t, var_rt, alpha=alpha, alternative=alternative
+    )
 
     return StatComputationResult(
         metric_name=metric_name,

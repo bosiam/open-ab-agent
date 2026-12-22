@@ -1,6 +1,6 @@
 # open-ab-agent
 
-<p><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"/> <img src="https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C" alt="LangGraph"/> <img src="https://img.shields.io/badge/Stats-SciPy%20%2F%20Statsmodels-013243" alt="SciPy & Statsmodels"/> <img src="https://img.shields.io/badge/Tests-17%20M1%20Passing-2EA44F" alt="M1 Tests Passing"/></p>
+<p><img src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white" alt="Python 3.11+"/> <img src="https://img.shields.io/badge/Orchestration-LangGraph-1C3C3C" alt="LangGraph"/> <img src="https://img.shields.io/badge/Stats-SciPy%20%2F%20Statsmodels-013243" alt="SciPy & Statsmodels"/> <img src="https://github.com/bosiam/open-ab-agent/actions/workflows/ci.yml/badge.svg" alt="CI"/></p>
 
 `open-ab-agent` 是一个面向 A/B 测试场景的**确定性优先（Deterministic-First）智能体**，专注于**实验可行性估算与选层配比、草稿上线前体检、统计学确定性计算与实验问题分层诊断**。
 
@@ -14,7 +14,7 @@
 | :--- | :--- | :--- |
 | **实验排期与选层配比** | 人工写 SQL 查近 14 天方差与触发率、翻样本量计算器、在平台逐层核对剩余流量与冲突实验，耗时且易漏 | 自动拉取历史基线、触发率、全量层占用与历史高敏受众复盘，直接产出「互斥/正交选层 + 流量梯度 + 多组 $\sqrt{K}:1$ 最优配比」与建单提案 |
 | **上线前配置排雷** | 依赖资深分析师人肉评审，容易漏掉旧桶未换 Salt、曝光级比率指标误配均值检验、Holdout 错放单层等隐蔽坑 | 绑定平台草稿一键执行 12 项确定性硬伤体检，上线前拦截高代价配置错误 |
-| **统计计算与缺数处理** | 静态脚本遇缺字段直接报错，或被人用近似公式硬算（如 eCPM 误用普通 Z 检验）；多轮补数需反复重跑 | **先独立派生再强制门禁（Derive-Before-Gate）**：可从 `std`/明细无损推导的自动补全，真缺项通过 LangGraph `interrupt()` 挂起并在补数后原节点恢复；按指标与分布精确路由公式 |
+| **统计计算与缺数处理** | 静态脚本遇缺字段直接报错，或被人用近似公式硬算（如 eCPM 误用普通 Z 检验）；多轮补数需反复重跑 | **先独立派生再强制门禁（Derive-Before-Gate）**：可从 `std`/明细无损推导的自动补全（`p+n→x` 标注近似派生与舍入提示），真缺项通过 LangGraph `interrupt()` 挂起并在补数后原节点恢复；按指标与分布精确路由公式 |
 | **实验诊断与归因** | 平台看板只给大盘 P 值：灰度放量易报假 SRM、硬/软护栏混在一起、指标下跌后仍需人工逐维切片排查 | 按因果层级自动执行分段放量 SRM、平台报表复算对账、硬护栏一票否决、触发稀释与多维切片归因，输出唯一可审计终态 |
 | **可信度与平台操作闭环** | 静态报表无可执行闭环；若直接用通用聊天机器人总结，又存在数值幻觉与误操作线上流量风险 | **核心零 LLM + 数值防篡改防火墙 + `ActionProposal`**：10 次运行 bit-level 一致，出口篡改数值或结论自动回退纯模板；核心默认只读，写操作经人工确认后由 `open-ab-platform` Skill 执行 |
 
@@ -36,7 +36,7 @@
 # 1. 安装依赖（推荐使用 uv；Windows + WSL2 建议在 WSL 原生目录使用独立 .venv-wsl）
 uv sync --extra dev
 
-# 2. 运行 M1 全部 17 条自动化测试（统计基准、派生门禁、断点恢复、防篡改、召回与架构守卫）
+# 2. 运行 M1 全量自动化测试（34 条：统计基准、Hypothesis 属性、派生门禁、断点恢复、防篡改、召回与审计回归）
 uv run pytest -v tests/m1
 
 # 3. 运行一键端到端演示脚本（缺 cov_xy 挂起恢复 / SRM 自动短路 / LLM 篡改拦截回退）
@@ -53,7 +53,7 @@ uv run python examples/demo_m1_walkthrough.py
 
 | 能力模块 | 当前状态 | 核心覆盖内容 |
 | :--- | :--- | :--- |
-| **M1 最小垂直切片（主链路可运行）** | **已实现并通过 17 条测试** | 强类型契约 + IAA 指标字典（`iaa_game.yaml`）；转化/均值/比率/SRM 统计核（对齐 `SciPy/Statsmodels` `< 1e-6`）；独立派生 + 强制门禁；LangGraph 7 节点主图与 `interrupt()` 断点恢复；`standalone_query` / `canonical_query` + 轻量召回；数值防篡改防火墙与 AST 边界守卫 |
+| **M1 最小垂直切片（主链路可运行）** | **已实现并通过 34 条测试** | 强类型契约 + IAA 指标字典（`iaa_game.yaml`）；转化/均值/比率/SRM 统计核（对齐 `SciPy/Statsmodels` `< 1e-6` + Hypothesis 对称/缩放不变性）；独立派生 + 强制门禁；LangGraph 7 节点主图与 `interrupt()` 断点恢复；`standalone_query` / `canonical_query` + 轻量召回；全量数值白名单防篡改防火墙与 AST 边界守卫 |
 | **M2 进阶统计与全量诊断规则** | 规格已定稿（待迭代） | 灰度放量分段 SRM 与阶段分层汇总、CUPED（含比率线性化）、多重检验校正、多因素交互、序贯（GST/mSPRT）、聚类/Switchback、多维切片归因、长期 Holdout 与反转桶闭环 |
 | **M3 数据接入与平台开放集成** | 规格已定稿（待迭代） | 手动上传 CSV/Excel（Polars + 脏列名确认）、`open-ab-platform` 只读 SPI + 全量层占用选层配比、图表 IR、`MCP Server` 与操作 Skill 衔接 |
 | **M4 LLM 接入与服务化** | 规格已定稿（待迭代） | OpenAI-compatible 结构化抽取 + L5 0% 幻觉率离线评测集、FastAPI（SSE + `to_thread`）、Typer CLI |

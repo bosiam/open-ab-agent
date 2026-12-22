@@ -9,6 +9,8 @@ from scipy import stats as scipy_stats
 from open_ab_agent.schemas.stat_result import StatComputationResult
 from open_ab_agent.stats.relative_ci import delta_relative_ci
 
+_ALT_TO_SCIPY = {"two_sided": "two-sided", "greater": "greater", "less": "less"}
+
 
 def welch_t_test(
     n_c: int,
@@ -21,15 +23,15 @@ def welch_t_test(
     alternative: str = "two_sided",
     metric_name: str = "mean",
 ) -> StatComputationResult:
-    """Unconditional Welch's t-test using Welch-Satterthwaite degrees of freedom."""
+    """Unconditional Welch's t-test with Welch-Satterthwaite df and consistent CI."""
+    if alternative not in _ALT_TO_SCIPY:
+        raise ValueError(f"Unsupported alternative: {alternative!r}")
     if n_c < 2 or n_t < 2:
         raise ValueError("Sample sizes must be >= 2 for Welch's t-test")
     if var_c < 0 or var_t < 0:
         raise ValueError("Variance cannot be negative")
 
-    alt_map = {"two_sided": "two-sided", "greater": "greater", "less": "less"}
-    scipy_alt = alt_map.get(alternative, "two-sided")
-
+    scipy_alt = _ALT_TO_SCIPY[alternative]
     se_c_sq = var_c / n_c
     se_t_sq = var_t / n_t
     se_sq = se_c_sq + se_t_sq
@@ -55,11 +57,20 @@ def welch_t_test(
         p_val = float(p_val_raw)
         denom = (se_c_sq**2) / (n_c - 1) + (se_t_sq**2) / (n_t - 1)
         df = (se_sq**2) / denom if denom > 0 else float(n_c + n_t - 2)
-        t_crit = float(scipy_stats.t.ppf(1.0 - alpha / 2.0, df=df))
         se = math.sqrt(se_sq)
-        ci_abs = (abs_lift - t_crit * se, abs_lift + t_crit * se)
+        if alternative == "greater":
+            t_crit = float(scipy_stats.t.ppf(1.0 - alpha, df=df))
+            ci_abs = (abs_lift - t_crit * se, math.inf)
+        elif alternative == "less":
+            t_crit = float(scipy_stats.t.ppf(1.0 - alpha, df=df))
+            ci_abs = (-math.inf, abs_lift + t_crit * se)
+        else:
+            t_crit = float(scipy_stats.t.ppf(1.0 - alpha / 2.0, df=df))
+            ci_abs = (abs_lift - t_crit * se, abs_lift + t_crit * se)
 
-    rel_lift, ci_rel = delta_relative_ci(mean_c, se_c_sq, mean_t, se_t_sq, alpha=alpha)
+    rel_lift, ci_rel = delta_relative_ci(
+        mean_c, se_c_sq, mean_t, se_t_sq, alpha=alpha, alternative=alternative
+    )
 
     return StatComputationResult(
         metric_name=metric_name,

@@ -73,10 +73,10 @@ class GraphState(TypedDict):
 门禁引擎（`core/gates.py`）采用**两步式统一机制**，确保绝不因“用户给了原始/等价数据但没手填汇总字段”而误拦：
 
 1. **第一步：确定性派生与补全（`normalize_and_derive`）**
-   - 按来源记录字段血缘（`USER_PROVIDED | DERIVED_FROM_DATA | CATALOG_DEFAULT`），在门禁前优先完成全部无损推导：
-     - **用户级明细 → 汇总统计量**：存在 `ROW_LEVEL` 明细时，自动推导各组 `n`、`mean`、`variance`、`x/p`、比率分子分母均值/方差与 `cov_xy`，以及按 `entry_date <= end_date - W` 自动过滤满窗 Cohort；
-     - **分天/切片表 → 全局汇总**：仅提供分天或切片明细、未单列汇总行时，自动按组聚合推导各组总样本量与汇总统计量；
-     - **等价统计量互推**：`std → variance = std²`、`p + n → x = round(p × n)`、`x + n → p = x / n`；
+   - 按来源记录字段血缘（`USER_PROVIDED | DERIVED_FROM_DATA | DERIVED_APPROX | CATALOG_DEFAULT`），在门禁前优先完成全部可推导字段补全：
+     - **用户级明细 → 汇总统计量（无损 `DERIVED_FROM_DATA`）**：存在 `ROW_LEVEL` 明细时，自动推导各组 `n`、`mean`、`variance`、`x/p`、比率分子分母均值/方差与 `cov_xy`，以及按 `entry_date <= end_date - W` 自动过滤满窗 Cohort；
+     - **分天/切片表 → 全局汇总（无损）**：仅提供分天或切片明细、未单列汇总行时，自动按组聚合推导各组总样本量与汇总统计量；
+     - **等价统计量互推**：`std → variance = std²`、`x + n → p = x / n` 标为无损 `DERIVED_FROM_DATA`；`p + n → x = round(p × n)` 存在舍入误差，标为近似 `DERIVED_APPROX` 并在统计结果 `warnings` 中显式提示；
      - **指标字典补全语义**：基于 `iaa_game.yaml` 自动推导 `metric_type`（转化/均值/比率）、`cohort_window_days` 与默认硬/软护栏属性。
 2. **第二步：3 层叠加门禁校验（`evaluate_data_gate`）**
    - 仅对**派生完成后仍缺失**的必需字段阻断挂起：

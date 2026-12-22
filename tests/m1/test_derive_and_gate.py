@@ -66,7 +66,7 @@ def test_t13_derive_before_gate_avoids_false_blocking() -> None:
     assert derived_prop.runtime_data.metrics["d1_retention"].cells["control"].x == 380
     assert (
         derived_prop.field_provenance["runtime_data.metrics.d1_retention.cells.control.x"]
-        == FieldSource.DERIVED_FROM_DATA
+        == FieldSource.DERIVED_APPROX
     )
 
     # Case 3: ratio metric given only row-level numerator/denominator pairs (no summary cov_xy)

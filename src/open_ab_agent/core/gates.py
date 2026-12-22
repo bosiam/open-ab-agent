@@ -46,12 +46,17 @@ def normalize_and_derive(
     derived = ctx.model_copy(deep=True)
 
     for metric_name, mdata in derived.runtime_data.metrics.items():
-        # 1. Enrich metric_type & cohort_window_days from semantic catalog
+        # 1. Enrich metric_type, direction & cohort_window_days from semantic catalog
         spec = spec_by_id.get(metric_name)
         if spec is not None:
             if mdata.metric_type is None:
                 mdata.metric_type = spec.metric_type
                 derived.field_provenance[f"runtime_data.metrics.{metric_name}.metric_type"] = (
+                    FieldSource.CATALOG_DEFAULT
+                )
+            if mdata.direction is None:
+                mdata.direction = spec.direction
+                derived.field_provenance[f"runtime_data.metrics.{metric_name}.direction"] = (
                     FieldSource.CATALOG_DEFAULT
                 )
             if mdata.cohort_window_days is None and spec.cohort_window_days is not None:
@@ -124,7 +129,7 @@ def normalize_and_derive(
                 cell.variance = float(cell.std**2)
                 derived.field_provenance[f"{prefix}.variance"] = FieldSource.DERIVED_FROM_DATA
 
-            # Equivalent stat derivation: p + n -> x, or x + n -> p
+            # Equivalent stat derivation: p + n -> x (approximate due to rounding), or x + n -> p
             if (
                 cell.x is None
                 and cell.p is not None
@@ -134,17 +139,10 @@ def normalize_and_derive(
                 and cell.n > 0
             ):
                 cell.x = round(cell.p * cell.n)
-                derived.field_provenance[f"{prefix}.x"] = FieldSource.DERIVED_FROM_DATA
+                derived.field_provenance[f"{prefix}.x"] = FieldSource.DERIVED_APPROX
             elif cell.p is None and cell.x is not None and cell.n is not None and cell.n > 0:
                 cell.p = float(cell.x / cell.n)
                 derived.field_provenance[f"{prefix}.p"] = FieldSource.DERIVED_FROM_DATA
-
-            # Sync group sample size if missing at runtime_data.groups level
-            if cell.n is not None and group_name not in derived.runtime_data.groups:
-                derived.runtime_data.groups[group_name] = GroupStats(sample_size=cell.n)
-                derived.field_provenance[f"runtime_data.groups.{group_name}.sample_size"] = (
-                    FieldSource.DERIVED_FROM_DATA
-                )
 
     return derived
 
@@ -191,6 +189,37 @@ def _check_cell_math_validity(
         and abs(cell.denominator_mean) < 1e-12
     ):
         errors.append(f"{prefix}.denominator_mean 不能为 0")
+    if (
+        mtype == MetricType.RATIO
+        and cell.n is not None
+        and cell.n > 0
+        and cell.numerator_mean is not None
+        and cell.numerator_var is not None
+        and cell.denominator_mean is not None
+        and cell.denominator_var is not None
+        and cell.cov_xy is not None
+        and all(
+            math.isfinite(v)
+            for v in (
+                cell.numerator_mean,
+                cell.numerator_var,
+                cell.denominator_mean,
+                cell.denominator_var,
+                cell.cov_xy,
+            )
+        )
+        and abs(cell.denominator_mean) >= 1e-12
+    ):
+        r = cell.numerator_mean / cell.denominator_mean
+        var_r = (
+            cell.numerator_var / cell.n
+            + (r**2) * cell.denominator_var / cell.n
+            - 2.0 * r * cell.cov_xy / cell.n
+        ) / (cell.denominator_mean**2)
+        if var_r < -1e-12:
+            errors.append(
+                f"{prefix}.cov_xy 导致 Delta Method 算得负方差 ({var_r:.6g})，请检查协方差量纲"
+            )
     if cell.p is not None and math.isfinite(cell.p) and not (0.0 <= cell.p <= 1.0):
         errors.append(f"{prefix}.p 必须在 [0, 1] 区间内")
 
@@ -203,7 +232,7 @@ def evaluate_data_gate(
     thresholds: GlobalThresholds | None = None,
 ) -> DataGateResult:
     """Pure 3-layer mandatory data gate evaluated strictly AFTER normalize_and_derive."""
-    _ = thresholds or GlobalThresholds()
+    cfg = thresholds or GlobalThresholds()
     math_errors: list[str] = []
     missing_required: list[MissingFieldItem] = []
     missing_optional: list[MissingFieldItem] = []
@@ -233,6 +262,23 @@ def evaluate_data_gate(
             )
             continue
 
+        if len(mdata.cells) > 2:
+            compare_arm = ctx.design_spec.compare_arm
+            valid_targets = [k for k in mdata.cells if k != "control"]
+            if not compare_arm or compare_arm not in mdata.cells or compare_arm == "control":
+                missing_required.append(
+                    MissingFieldItem(
+                        field_path="design_spec.compare_arm",
+                        display_name=f"{metric_name} 多臂实验目标对比组",
+                        reason=(
+                            f"检测到多臂实验（共 {len(mdata.cells)} 组：{list(mdata.cells)}），"
+                            "当前 M1 禁止静默截断，需显式指定目标对比实验组"
+                        ),
+                        how_to_provide=f"请指定 design_spec.compare_arm（可选：{valid_targets}）",
+                    )
+                )
+                continue
+
         if mdata.metric_type is None:
             missing_required.append(
                 MissingFieldItem(
@@ -241,6 +287,12 @@ def evaluate_data_gate(
                     reason="需要明确指标属于转化型、均值型还是比率型以锁定检验公式",
                     how_to_provide="请指定 metric_type（proportion / mean / ratio）",
                 )
+            )
+            continue
+
+        if mdata.metric_type == MetricType.QUANTILE:
+            math_errors.append(
+                f"{metric_name}: 分位数指标 (quantile) 检验待 M2 阶段支持，当前显式拒收以避免静默丢失"
             )
             continue
 
@@ -255,6 +307,15 @@ def evaluate_data_gate(
                         display_name=f"{metric_name} {group_name} 组样本量",
                         reason="计算标准误与显著性必须提供样本量",
                         how_to_provide="请补充样本量 n 或上传用户级明细",
+                    )
+                )
+            elif 0 < cell.n < cfg.min_sample_normal_approx:
+                missing_optional.append(
+                    MissingFieldItem(
+                        field_path=f"{prefix}.small_sample",
+                        display_name=f"{metric_name} {group_name} 组小样本提示 (n={cell.n} < {cfg.min_sample_normal_approx})",
+                        reason="样本量低于大样本正态近似阈值，建议补充样本或提供明细以做精确/重采样检验",
+                        how_to_provide="延长实验周期或补充用户级明细数据",
                     )
                 )
 
@@ -305,16 +366,47 @@ def evaluate_data_gate(
                             )
                         )
 
-    # Layer 3: Diagnose mode requires expected_ratio for SRM check
-    if intent == "DIAGNOSE" and not ctx.design_spec.expected_ratio:
-        missing_required.append(
-            MissingFieldItem(
-                field_path="design_spec.expected_ratio",
-                display_name="预期分流配比",
-                reason="实验诊断必须校验分流均匀性（SRM），需要预期分流配比",
-                how_to_provide="请提供预期分流比例，例如 control: 0.5, treatment: 0.5",
+    # Layer 3: Diagnose mode requires expected_ratio AND explicit group exposure counts for SRM
+    if intent == "DIAGNOSE":
+        if not ctx.design_spec.expected_ratio:
+            missing_required.append(
+                MissingFieldItem(
+                    field_path="design_spec.expected_ratio",
+                    display_name="预期分流配比",
+                    reason="实验诊断必须校验分流均匀性（SRM），需要预期分流配比",
+                    how_to_provide="请提供预期分流比例，例如 control: 0.5, treatment: 0.5",
+                )
             )
-        )
+        else:
+            for g in ctx.design_spec.expected_ratio:
+                gstat = ctx.runtime_data.groups.get(g)
+                if gstat is None or gstat.sample_size is None:
+                    missing_required.append(
+                        MissingFieldItem(
+                            field_path=f"runtime_data.groups.{g}.sample_size",
+                            display_name=f"{g} 组分流曝光样本量",
+                            reason="SRM 检验必须使用显式分流曝光样本量，禁止从单一指标样本量反填",
+                            how_to_provide=f"请补充 runtime_data.groups.{g}.sample_size",
+                        )
+                    )
+        if ctx.runtime_data.time_series is None:
+            missing_optional.append(
+                MissingFieldItem(
+                    field_path="runtime_data.time_series",
+                    display_name="分天时间序列数据（可选）",
+                    reason="缺失分天序列将跳过新奇效应、学习效应与外部冲击排查",
+                    how_to_provide="如需趋势排查，请补充按天汇总的 time_series 数据",
+                )
+            )
+        if ctx.runtime_data.segments is None:
+            missing_optional.append(
+                MissingFieldItem(
+                    field_path="runtime_data.segments",
+                    display_name="多维切片数据（可选）",
+                    reason="缺失切片数据将跳过局部故障、辛普森悖论与人群异质性归因",
+                    how_to_provide="如需多维归因，请补充按端/版本/渠道拆分的 segments 数据",
+                )
+            )
 
     if math_errors:
         return DataGateResult(
@@ -334,7 +426,7 @@ def evaluate_data_gate(
 
 
 def apply_context_patch(ctx: ExperimentContext, patch: dict[str, object]) -> ExperimentContext:
-    """Apply dotted field-path patches (from resume payloads) cleanly onto ExperimentContext."""
+    """Apply dotted field-path patches (from resume payloads) cleanly; reject unknown paths."""
     if not patch:
         return ctx
     updated = ctx.model_copy(deep=True)
@@ -349,10 +441,38 @@ def apply_context_patch(ctx: ExperimentContext, patch: dict[str, object]) -> Exp
             metric_name, group_name, field_name = parts[2], parts[4], parts[5]
             mdata = updated.runtime_data.metrics.setdefault(metric_name, MetricData())
             cell = mdata.cells.setdefault(group_name, MetricCell())
-            if hasattr(cell, field_name):
-                setattr(cell, field_name, value)
-                updated.field_provenance[path] = FieldSource.USER_PROVIDED
+            if not hasattr(cell, field_name):
+                raise ValueError(f"不支持的补丁路径: {path}")
+            setattr(cell, field_name, value)
+            updated.field_provenance[path] = FieldSource.USER_PROVIDED
+        elif (
+            len(parts) == 4
+            and parts[0] == "runtime_data"
+            and parts[1] == "metrics"
+            and parts[3] in {"metric_type", "direction", "cohort_window_days", "censoring_handled"}
+        ):
+            metric_name, field_name = parts[2], parts[3]
+            mdata = updated.runtime_data.metrics.setdefault(metric_name, MetricData())
+            if field_name == "metric_type" and isinstance(value, str):
+                value = MetricType(value)
+            setattr(mdata, field_name, value)
+            updated.field_provenance[path] = FieldSource.USER_PROVIDED
+        elif (
+            len(parts) == 4
+            and parts[0] == "runtime_data"
+            and parts[1] == "groups"
+            and parts[3] == "sample_size"
+        ):
+            group_name = parts[2]
+            gstat = updated.runtime_data.groups.setdefault(group_name, GroupStats())
+            gstat.sample_size = int(value)  # type: ignore[arg-type]
+            updated.field_provenance[path] = FieldSource.USER_PROVIDED
         elif path == "design_spec.expected_ratio" and isinstance(value, dict):
             updated.design_spec.expected_ratio = {str(k): float(v) for k, v in value.items()}
             updated.field_provenance[path] = FieldSource.USER_PROVIDED
+        elif path == "design_spec.compare_arm" and isinstance(value, str):
+            updated.design_spec.compare_arm = value
+            updated.field_provenance[path] = FieldSource.USER_PROVIDED
+        else:
+            raise ValueError(f"不支持的补丁路径: {path}")
     return updated

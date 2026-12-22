@@ -23,12 +23,16 @@ from open_ab_agent.stats import ratio as ratio_stats
 from open_ab_agent.stats import srm as srm_stats
 
 
-def _pick_two_arms(cells: dict[str, Any]) -> tuple[str, str]:
+def _pick_two_arms(cells: dict[str, Any], compare_arm: str | None = None) -> tuple[str, str]:
     keys = list(cells.keys())
     if "control" in cells:
         ctrl = "control"
+        if compare_arm and compare_arm in cells and compare_arm != ctrl:
+            return ctrl, compare_arm
         treat = next(k for k in keys if k != "control")
         return ctrl, treat
+    if compare_arm and compare_arm in cells and compare_arm != keys[0]:
+        return keys[0], compare_arm
     return keys[0], keys[1]
 
 
@@ -67,6 +71,8 @@ def build_m1_graph(
             ctx.stat_request.confidence_level = float(
                 extracted.extracted_numbers["confidence_level"]
             )
+        # Keep design_spec.alpha strictly synchronized with stat_request.confidence_level
+        ctx.design_spec.alpha = round(1.0 - ctx.stat_request.confidence_level, 12)
         return {
             "standalone_query": extracted.standalone_query,
             "canonical_query": extracted.canonical_query,
@@ -156,17 +162,22 @@ def build_m1_graph(
                 ctx.stat_request.calc_scope.append("srm")
             ctx.stat_request.default_scope_applied = True
 
-        alpha = 1.0 - ctx.stat_request.confidence_level
+        alpha = round(1.0 - ctx.stat_request.confidence_level, 12)
+        ctx.design_spec.alpha = alpha
         alt = ctx.stat_request.alternative
         results: dict[str, StatComputationResult] = {}
 
+        scope = list(ctx.stat_request.calc_scope)
+        intent = state.get("intent") or "STAT_CALC"
+        include_ci = (intent == "DIAGNOSE") or ("ci" in scope)
+
         for metric_name, mdata in ctx.runtime_data.metrics.items():
-            ctrl_k, treat_k = _pick_two_arms(mdata.cells)
+            ctrl_k, treat_k = _pick_two_arms(mdata.cells, compare_arm=ctx.design_spec.compare_arm)
             c_cell = mdata.cells[ctrl_k]
             t_cell = mdata.cells[treat_k]
 
             if mdata.metric_type == MetricType.PROPORTION:
-                results[metric_name] = prop_stats.two_sample_proportion_test(
+                res = prop_stats.two_sample_proportion_test(
                     n_c=int(c_cell.n or 0),
                     x_c=int(c_cell.x or 0),
                     n_t=int(t_cell.n or 0),
@@ -176,7 +187,7 @@ def build_m1_graph(
                     metric_name=metric_name,
                 )
             elif mdata.metric_type == MetricType.MEAN:
-                results[metric_name] = mean_stats.welch_t_test(
+                res = mean_stats.welch_t_test(
                     n_c=int(c_cell.n or 0),
                     mean_c=float(c_cell.mean or 0.0),
                     var_c=float(c_cell.variance or 0.0),
@@ -188,7 +199,7 @@ def build_m1_graph(
                     metric_name=metric_name,
                 )
             elif mdata.metric_type == MetricType.RATIO:
-                results[metric_name] = ratio_stats.delta_method_ratio_test(
+                res = ratio_stats.delta_method_ratio_test(
                     n_c=int(c_cell.n or 0),
                     num_mean_c=float(c_cell.numerator_mean or 0.0),
                     num_var_c=float(c_cell.numerator_var or 0.0),
@@ -205,9 +216,30 @@ def build_m1_graph(
                     alternative=alt,
                     metric_name=metric_name,
                 )
+            else:
+                continue
+
+            res.requested_scope = scope
+            if not include_ci:
+                res.ci_absolute = None
+                res.ci_relative = None
+
+            # Propagate approximate derivation warning (P1-11)
+            approx_prefix = f"runtime_data.metrics.{metric_name}.cells."
+            if any(
+                k.startswith(approx_prefix) and v == "DERIVED_APPROX"
+                for k, v in ctx.field_provenance.items()
+            ):
+                res.warnings.append("转化数 x 由转化率 p 近似反推，可能存在舍入误差")
+
+            results[metric_name] = res
 
         srm_res: SRMResult | None = None
-        if ctx.design_spec.expected_ratio and ctx.runtime_data.groups:
+        if (
+            (intent == "DIAGNOSE" or "srm" in scope)
+            and ctx.design_spec.expected_ratio
+            and ctx.runtime_data.groups
+        ):
             observed = {
                 g: int(gs.sample_size)
                 for g, gs in ctx.runtime_data.groups.items()
@@ -256,6 +288,7 @@ def build_m1_graph(
             stat_results=stat_results,
             diagnostic_report=diag_report,
             tol=cfg.numeric_fidelity_tol,
+            confidence_level=state["context"].stat_request.confidence_level,
         )
         terminal = state.get("terminal_state") or "F_STAT_RESULT"
         return {
